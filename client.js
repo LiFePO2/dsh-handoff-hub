@@ -27,6 +27,7 @@ window.__ModuleLoader__.load({
       title: '对话组',
       subtitle: '同一工作区的模型会话，通过交接文档保持同步。',
       room: '交接室',
+      group: '会话组',
       refresh: '刷新',
       nudgeAll: '提醒全部',
       autoTitle: '目录变更自动提醒',
@@ -67,6 +68,7 @@ window.__ModuleLoader__.load({
       title: 'Session group',
       subtitle: 'Model sessions in one workspace, kept in sync through handoff documents.',
       room: 'Handoff room',
+      group: 'Group',
       refresh: 'Refresh',
       nudgeAll: 'Nudge all',
       autoTitle: 'Auto reminder on directory changes',
@@ -271,8 +273,9 @@ window.__ModuleLoader__.load({
       )
     }
 
-    async function readState() {
-      const response = await fetch(`${API}/state`, { headers: { accept: 'application/json' } })
+    async function readState(group) {
+      const query = group ? `?group=${encodeURIComponent(group)}` : ''
+      const response = await fetch(`${API}/state${query}`, { headers: { accept: 'application/json' } })
       const data = await response.json().catch(() => ({}))
       if (!response.ok || data?.ok !== true) {
         throw new Error(data?.error?.message || `HTTP ${response.status}`)
@@ -280,7 +283,7 @@ window.__ModuleLoader__.load({
       return data
     }
 
-    async function runAction(action, payload) {
+    async function runAction(action, payload, group) {
       const response = await fetch(`${API}/action`, {
         method: 'POST',
         headers: {
@@ -288,7 +291,7 @@ window.__ModuleLoader__.load({
           accept: 'application/json',
           'x-handoff-hub': '1'
         },
-        body: JSON.stringify({ action, ...payload })
+        body: JSON.stringify({ action, ...(group ? { group } : {}), ...payload })
       })
       const data = await response.json().catch(() => ({}))
       if (!response.ok || data?.ok !== true) {
@@ -406,6 +409,7 @@ window.__ModuleLoader__.load({
       const locale = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
       const localeActive = locale && typeof locale === 'object' ? locale.active : 'zh'
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
+      const [group, setGroup] = useState('')
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState(null)
       const [confirmId, setConfirmId] = useState(null)
@@ -414,12 +418,12 @@ window.__ModuleLoader__.load({
       const load = useCallback(async (quiet) => {
         if (!quiet) setState((current) => ({ ...current, status: current.data ? current.status : 'loading' }))
         try {
-          const data = await readState()
+          const data = await readState(group)
           if (alive.current) setState({ status: 'ready', data, error: null })
         } catch (error) {
           if (alive.current) setState((current) => ({ status: 'error', data: current.data, error: error.message || String(error) }))
         }
-      }, [])
+      }, [group])
 
       useEffect(() => {
         alive.current = true
@@ -446,7 +450,7 @@ window.__ModuleLoader__.load({
         setBusy(busyKey)
         setNotice(null)
         try {
-          const result = await runAction(name, payload)
+          const result = await runAction(name, payload, group)
           if (name === 'nudge') {
             const delivered = Array.isArray(result.delivered) ? result.delivered.length : 0
             const failed = Array.isArray(result.failed) ? result.failed.length : 0
@@ -468,9 +472,10 @@ window.__ModuleLoader__.load({
         } finally {
           setBusy('')
         }
-      }, [load])
+      }, [load, group])
 
       const members = data?.participants || []
+      const groups = Array.isArray(data?.groups) ? data.groups : []
       const unregistered = data?.unregistered || []
       const warnings = data?.warnings || []
 
@@ -505,7 +510,17 @@ window.__ModuleLoader__.load({
             }, tr('refresh'))
           )
         ),
-        data?.room ? h('div', { className: 'hh-room' }, `${tr('room')}: `, h('code', null, data.room)) : null,
+        data?.room ? h('div', { className: 'hh-room' },
+          groups.length > 1
+            ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', marginRight: '10px' } },
+              h('span', null, `${tr('group')}:`),
+              h('select', {
+                value: data.group || groups[0]?.id || '',
+                onChange: (event) => setGroup(event.target.value),
+                style: { minHeight: '28px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'inherit' }
+              }, groups.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.title ? `${entry.title} (${entry.id})` : entry.id))))
+            : null,
+          `${tr('room')}: `, h('code', null, data.room)) : null,
         notice ? h('div', {
           className: `hh-notice ${notice.kind === 'error' ? 'hh-notice-error' : 'hh-notice-ok'}`,
           role: 'status'

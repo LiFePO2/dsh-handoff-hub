@@ -15,6 +15,8 @@
 - **Independent release review:** `gpt-6.1-sol` through the Codex subagent
   (`subagent_codex`, reasoning effort `ultra`).
 - **Product direction, environment and acceptance:** the repository owner.
+- **1.3.0 multi-room documentation, release and maintenance handover:** DeepSeek
+  Harness maintenance session, 2026-12-28.
 
 Model names identify the tooling used for this release. A review is advisory and
 does not imply endorsement by any model provider. See [CREDITS.md](CREDITS.md).
@@ -30,35 +32,52 @@ you already use.
 
 ## What it does
 
-- `handoff_board` — index the workspace handoff room: registered peers, each
-  document's absolute path, size and timestamp, plus live unregistered sessions
-  with titles.
-- `handoff_join` — register this session under a display name and atomically
-  write (or point at) its handoff document.
+- `handoff_board` — index the caller's handoff room and group: registered peers,
+  each document's absolute path, size and timestamp, plus live unregistered
+  sessions with titles; also shows auto-reminder quota, watcher health and
+  unconfirmed reminders.
+- `handoff_join` — register this session under a display name and atomically write
+  (or point at) its handoff document. The optional `group` picks which room to
+  register into (default `defaultGroup`); the binding is stored in the roster
+  entry.
 - `handoff_nudge` — create **one durable one-shot Schedule task per target** so
   every peer receives a user message asking it to read the peer documents,
   update its own, and re-register. Optional extra reference documents (for
-  example a usage guide) are listed for every target.
-- `handoff_leave` — remove only this session's roster entry. The handoff
-  document is never deleted.
+  example a usage guide) are listed for every target; `delaySeconds` 1–60,
+  `includeSelf: true` includes the caller. Explicit `targets` accept a full
+  session id, a registered display name or a unique suffix and are re-audited
+  against durable Session storage (exists, not a delegated subagent, not archived,
+  same workspace). Explicit targets may live in another configured room (see
+  below).
+- `handoff_nudge_status` — read delivery state of this plugin's queued reminders
+  and dispatches (`delivered / pending / stuck / ended-undelivered / faulted`)
+  with full target session id, overdue time and known retry errors.
+- `handoff_nudge_retry` — retry one stuck task. `mode: "resolve"` only restores
+  the target session and returns the underlying error (diagnosis);
+  `mode: "deliver"` calls Schedule `runNow` (and may start a model turn on the
+  target).
+- `handoff_leave` — remove only this session's roster entry in its room. The
+  handoff document is never deleted.
 - `handoff_dispatch` — Router → Worker assignment: one durable Schedule task
   carrying the task, acceptance criteria and reference paths. The text is wrapped
   in a non-authoritative data block and marked `[handoff-dispatch]`, so it never
   merges with sync reminders. Rejects self-targets and control characters, bounds
   task/acceptance length, and reports `dispatched: false` unless the Schedule
   service returned a task id.
-- `handoff_nudge_status` — read delivery state of this plugin's queued reminders
-  and dispatches without sending anything.
 - `handoff_purge_stale` — delete queued tasks whose target can no longer receive
   them (missing, archived, cross-workspace, or present but failing to resume).
   `dryRun` previews; `sessionIds` purges explicit dead targets; the caller and
   current roster members are always protected.
-- **Session group panel** — a sidebar entry and full page for managing the
-  current workspace's group: members, documents, live status, single/all nudges,
-  remove, invite an unregistered live session, and toggle directory reminders.
+- **Multiple named rooms (`groups`, 1.3.0)** — a profile can define isolated
+  handoff rooms; a session binds one with `handoff_join(group: "...")`; see
+  below.
+- **Session-group panel** — a sidebar entry and full page for the selected room:
+  members, documents, live status, single/all nudges, remove, invite an
+  unregistered live session, toggle directory reminders, and switch room groups.
 - **Targeted directory-change reminders** — an optional watcher that skips the
   changed document's author and only nudges peers whose own handoff document is
-  stale; short bursts are merged into one reminder.
+  stale; short bursts are merged into one reminder, with cooldown, daily cap,
+  silence, automatic retry and persisted health state.
 
 The plugin never calls a model API. It enqueues an ordinary user-role message
 through DSH's shipped [`ctx.schedule`](https://github.com/deepseek-ai/deepseek-harness)
@@ -66,8 +85,8 @@ service; each target session then handles that message with its own model.
 
 ## Install
 
-Requirements: DeepSeek Harness `>= 0.2.2-rc.1`, Node.js 22.19+ or 24+, and a
-workspace containing the sessions to coordinate.
+Requirements: DeepSeek Harness `>= 0.2.2-rc.1 < 0.3.0`, Node.js 22.19+ or 24+, and
+a workspace containing the sessions to coordinate.
 
 ```bash
 git clone https://github.com/LiFePO2/dsh-handoff-hub.git
@@ -84,9 +103,11 @@ If the path contains spaces, quote it, for example
 `target="D:\plugins\dsh-handoff-hub"`.
 
 `plugin_manager` needs full-access approval. The bundle inserts one row named
-`handoff-hub`; its four tools appear for every agent after the row activates.
+`handoff-hub`; its eight tools appear for every agent after the row activates.
 No restart is normally required for a new bundle, but a linked-package update is
-only picked up after the row is reloaded or DSH restarts.
+only picked up after the row is reloaded or DSH restarts. The bundle's shipped
+`cordis.patch.yml` keeps auto reminders off (`enabled: false`); the effective
+value is whatever your profile config says.
 
 The package is not on npm yet; a local directory install is the supported path.
 
@@ -119,14 +140,25 @@ handoff_join
   content: "# Handoff: codex\n\n## Current state\n...\n"
 ```
 
+For a non-default room, add `group` (see “Multiple named rooms” below):
+
+```text
+handoff_join
+  name: "B2"
+  group: "b2d"
+  doc: "2026-12-28-b2.md"
+  content: "# Handoff: B2\n..."
+```
+
 Then, from any session:
 
 ```text
-handoff_board                      # who is here, and where their documents are
-handoff_nudge                      # ask every registered peer to sync now
+handoff_board                      # who is here, where documents are, which group
+handoff_nudge                      # ask every registered peer in this room to sync now
 ```
 
-Nudge one explicit session (no registration required, still workspace-audited):
+Nudge one explicit session (no registration required, still workspace-audited;
+explicit targets may also be in another configured room):
 
 ```text
 handoff_nudge
@@ -147,36 +179,107 @@ When a session is done:
 handoff_leave
 ```
 
+## Multiple named rooms (1.3.0)
+
+A profile can define several isolated handoff rooms. `groups` is profile-global
+(one table for every workspace):
+
+```yaml
+groups:
+  - id: default
+    directory: 'work/handoff'
+  - id: b2d
+    title: 'B2 / D'
+    directory: 'work/handoff-b2d'
+  - id: ly
+    title: 'LY'
+    directory: 'E:\LAB\DS GPT\T3\work\handoff-ly'   # absolute path pinned to T3
+defaultGroup: default
+```
+
+- Up to eight `groups` entries take effect; `id` must match
+  `^[a-z][a-z0-9_-]{0,31}$`, `title` is at most 64 characters; an
+  `{ id: directory }` map is also accepted. Invalid or duplicate entries are
+  ignored.
+- Without `groups` (or with an empty list) the legacy single-room shape is kept:
+  one implicit `default` group using `directory`.
+- A relative `directory` / `groups[].directory` resolves against the calling
+  session's working directory; use an absolute path to pin a room to a specific
+  workspace (like `ly` above).
+- The first `handoff_join(group: "...")` binds the session to that room and
+  records `group` in its roster entry; later `handoff_board`, `handoff_nudge`,
+  `handoff_leave`, `handoff_nudge_status`, `handoff_dispatch` and
+  `handoff_purge_stale` calls use that room. A session registers in one room
+  only; the room is found as the first group (in config order) whose roster
+  contains its sessionId, falling back to `defaultGroup`.
+- An unknown group id fails with `unknown_group` and lists the available ids.
+- Explicit-target nudges can reach sessions registered in **other configured
+  rooms**: the plugin reads each room's roster (read-only) to locate the target
+  and the delivered prompt names the target's own room, group and document path
+  so it does not re-join the caller's room (which would silently merge two rooms).
+  Broadcasts (`targets` omitted) still cover only the caller's room.
+  Cross-workspace targets remain refused.
+- Directory-change auto reminders start **one watcher per configured group**,
+  each with its own debounce/merge/retry state; `handoff_board` reports the
+  caller's group and all group ids, and the panel shows per-group watcher health.
+
 ## Session group panel
 
 The package ships a browser half (`dsh.client`) that adds a **Sessions** entry to
-the sidebar and a full management page. It shows the room, registered sessions,
-each document's size/time, live status, and unregistered live sessions in the
-same workspace. Actions:
+the sidebar and a full management page. It shows the selected room, registered
+sessions, each document's size/time, live status, and unregistered live sessions
+in the same workspace. Actions:
 
+- **Group selector** — when several groups are configured, a selector appears
+  next to the room line (`title (id)`); viewing, nudging, removing and inviting
+  all apply to the selected group;
 - **Nudge** one member or **Nudge all**;
 - **Remove** a member (roster only; the handoff document is kept);
-- **Invite** an unregistered live session (sends a Schedule invitation; it does
-  not register on that session's behalf);
+- **Invite** an unregistered live session (sends a Schedule invitation, does not
+  register on that session's behalf; the invitation names the selected group);
 - **Auto reminder** switch — runtime-only; a reload restores the configured value.
 
-The page calls two loopback-only Host routes: `GET /handoff-hub/state` and
-`POST /handoff-hub/action`. Writes require an `x-handoff-hub: 1` header; the
-plugin exposes no token and never reads document content for the page.
+The page calls two loopback-only Host routes: `GET /handoff-hub/state` (optional
+`?group=<id>`) and `POST /handoff-hub/action` (optional `group` in the body).
+Writes require an `x-handoff-hub: 1` header; the plugin exposes no token and
+never reads document content for the page.
 
-## Directory-change reminders
+## Directory-change reminders (`autoRemind`)
 
-Disabled by default (`autoRemind.enabled: false`). When enabled, the plugin polls
-the room's top-level `*.md` mtime/size and:
+The code default is off (`autoRemind.enabled: false`, `pollSeconds: 10`), and the
+shipped `cordis.patch.yml` also ships it off. When enabled, it polls each room's
+top-level `*.md` mtime/size:
 
-1. debounces changes for `debounceSeconds` (default 30s);
-2. skips the changed document's author;
-3. nudges only registered peers whose own document is older than (or missing
-   relative to) the change — a peer already newer is considered synchronized;
-4. merges further changes during `mergeSeconds` (default 60s) into the next
-   reminder instead of sending a burst;
-5. starts from the current directory as a baseline, so historical changes are
-   not replayed; unregistered sessions are never targeted.
+1. one watcher runs per configured group; it debounces additions and
+   modifications; deleted documents no longer enter the pending set (automatic
+   reminders only target documents still present in the latest snapshot);
+2. after `debounceSeconds` (default 30s) without a new change, it nudges only
+   registered peers that are not the changed document's author and whose own
+   document is older than (or missing relative to) the change — a peer already
+   newer is considered synchronized;
+3. the first automatic reminder is held for `mergeSeconds` (default 60s); if the
+   target is in cooldown the task is scheduled for the end of the cooldown, new
+   changes update the same task (title/body merged) without moving the send time
+   and without queuing another task;
+4. per session, automatic reminders respect `autoNudgeCooldownMinutes` (default
+   10) and at most `autoNudgeDailyCap` (default 24) per rolling 24h; explicit
+   `targets` reminders are not limited;
+5. after `autoNudgeSilenceAfter` (default 2) consecutive automatic reminders with
+   the session's own document still not updated, it goes silent until the
+   document is updated or an explicit nudge arrives;
+6. unregistered sessions are never targeted; no stale peer means no task;
+7. each poll re-resolves the room (member-bearing workspace rooms first; errors
+   are written and retried instead of permanently binding the default directory);
+   startup takes the current directory as baseline, and `catchUp` (default on)
+   replays changes recorded in the persisted snapshot across downtime;
+8. watcher health (room, last scan/delivery, pending, last error, retries) is
+   written atomically to `<room>/.handoff-hub/watcher-state.json` and shown in
+   `handoff_board` and the panel; with multiple groups each group keeps its own;
+9. overdue tasks without a receipt are retried automatically by `autoNudgeRetry`
+   (bounded backoff, errors persisted), or manually with `handoff_nudge_status`
+   and `handoff_nudge_retry`;
+10. unloading or reloading the plugin clears every polling/debounce/merge timer
+    and stops each group's watcher.
 
 ## Delivery semantics
 
@@ -209,6 +312,18 @@ Additional behavior worth knowing:
   line breaks appear as `\n` escapes in the raw message. Models read it fine.
 - A reminder consumes one model turn per target; that is the intended cost of a
   nudge.
+- **Merging** (`mergePendingReminders`, default on): a new reminder first looks
+  for any unsent handoff reminder for the same target (automatic sync, manual
+  nudge and panel reminders share the queue) and merges into the earliest one
+  (appending body; a more urgent reminder may move the send time earlier);
+  otherwise it creates a new task. Tasks overdue by more than 15s (possibly
+  stuck/in flight) are not merged into. Dispatches (`[handoff-dispatch]`) never
+  merge with sync reminders.
+- **Status and retry**: `handoff_nudge_status` shows
+  `delivered / pending / stuck / ended-undelivered / faulted` with overdue time
+  and known retry errors for active tasks (or explicit task ids);
+  `handoff_nudge_retry` retries a stuck task manually; `handoff_purge_stale`
+  deletes tasks whose targets are gone (`dryRun` previews).
 
 ## Configuration
 
@@ -221,6 +336,13 @@ profile configuration workflow):
   name: 'dsh-handoff-hub'
   config:
     directory: 'work/handoff'   # absolute, or relative to each caller's cwd
+    groups:                     # optional named rooms; empty = single default room
+      - id: default
+        directory: 'work/handoff'
+      - id: b2d
+        title: 'B2 / D'
+        directory: 'work/handoff-b2d'
+    defaultGroup: default       # group used before a session is bound
     promptLanguage: 'zh'        # zh | en
     nudgeDelaySeconds: 1        # 1..60
     maxRecipients: 16           # 1..32
@@ -231,7 +353,41 @@ profile configuration workflow):
       debounceSeconds: 30       # 1..600
       pollSeconds: 10           # 1..120
       mergeSeconds: 60          # 0..600; merge bursts
+      catchUp: true             # replay downtime changes after restart
+    autoNudgeCooldownMinutes: 10   # 0..120, 0 disables cooldown
+    autoNudgeDailyCap: 24          # 4..96
+    autoNudgeSilenceAfter: 2       # 0 disables silence
+    mergePendingReminders: true    # merge unsent reminders per target
+    autoNudgeRetry:
+      enabled: true
+      maxAttempts: 3               # 1..10
+      graceSeconds: 120            # 0..3600
+      cooldownSeconds: 600         # 30..86400
 ```
+
+| Field | Default | Meaning |
+|---|---|---|
+| `directory` | `work/handoff` | Default room directory. A relative path resolves against the calling session's workspace; an absolute path is used as-is. |
+| `groups` | `[]` | Named rooms, up to eight effective entries: `[{ id, directory, title? }]`, or an `{ id: directory }` map. `id` matches `^[a-z][a-z0-9_-]{0,31}$`; `title` is at most 64 chars; invalid or duplicate entries are ignored. Empty keeps the single implicit `default` room. |
+| `defaultGroup` | first group / `default` | Group used when a session has no recorded binding; falls back to the first configured group if the id does not exist. |
+| `promptLanguage` | `zh` | Reminder text language: `zh` or `en`. |
+| `nudgeDelaySeconds` | `1` | Reminder delivery delay, 1–60 seconds (Schedule requires `after_seconds >= 1`). |
+| `maxRecipients` | `16` | Maximum targets per nudge, 1–32. |
+| `maxDocBytes` | `262144` | Maximum size of a document written by `handoff_join` (4 KiB–4 MiB). |
+| `cleanupEndedTasks` | `false` | Before a nudge, delete this plugin's ended tasks titled `[handoff-hub]` (at most 50 per call). Deleting makes the Schedule service inject a no-op `[SCHEDULE CHANGE]` notice into related live sessions, so it is off by default. |
+| `autoRemind.enabled` | `false` | Directory-change auto reminder for each room. |
+| `autoRemind.debounceSeconds` | `30` | Debounce window, 1–600 seconds; further changes restart the timer. |
+| `autoRemind.pollSeconds` | `10` | Poll interval for top-level `.md` files, 1–120 seconds. |
+| `autoRemind.mergeSeconds` | `60` | Hold/merge window for automatic reminders, 0–600 seconds; new changes update the same task without pushing its send time later. |
+| `autoRemind.catchUp` | `true` | Replay changes recorded in the persisted snapshot after a restart. |
+| `autoNudgeCooldownMinutes` | `10` | Minimum minutes between two automatic reminders to one session, 0–120 (0 disables). |
+| `autoNudgeDailyCap` | `24` | Automatic reminders per session in a rolling 24h window, 4–96; explicit `targets` are not limited. |
+| `autoNudgeSilenceAfter` | `2` | Silence after N consecutive automatic reminders without an own-document update, until the document is updated or explicitly nudged; 0 disables. |
+| `mergePendingReminders` | `true` | Merge a new reminder into the earliest unsent handoff reminder for the same target; tasks overdue by more than 15s are excluded. |
+| `autoNudgeRetry.enabled` | `true` | Automatically retry this plugin's overdue active tasks without a receipt. |
+| `autoNudgeRetry.maxAttempts` | `3` | Automatic retries per task, 1–10. |
+| `autoNudgeRetry.graceSeconds` | `120` | How late a task must be before it counts as stuck, 0–3600. |
+| `autoNudgeRetry.cooldownSeconds` | `600` | Minimum gap between automatic retries, 30–86400. |
 
 `cleanupEndedTasks` deletes this plugin's ended tasks before a nudge, but the
 Schedule service injects a no-op `[SCHEDULE CHANGE]` notice into every involved
@@ -246,6 +402,8 @@ live session when a task is deleted. It therefore defaults to off.
   .handoff-hub/
     participants/
       session-<uuid>.json      # one atomic roster entry per session
+    watcher-state.json         # auto-reminder health/snapshot/retries (when enabled)
+  # every configured group has the same layout in its own directory
 ```
 
 Roster entry:
@@ -258,20 +416,27 @@ Roster entry:
   "doc": "2026-11-10-codex.md",
   "cwd": "E:\\LAB\\DS GPT\\T1",
   "joinedAt": "2026-11-10T06:20:00.000Z",
-  "updatedAt": "2026-11-10T06:20:00.000Z"
+  "updatedAt": "2026-11-10T06:20:00.000Z",
+  "group": "default"
 }
 ```
 
 Delete a roster file to make a session leave without calling the tool. The
-plugin never deletes or rewrites another session's document.
+plugin never deletes or rewrites another session's document. `group` may be
+absent in legacy roster entries (they fall back to `defaultGroup`).
 
 ## Safety model
 
 - **Targets are audited against durable Session storage.** Before scheduling,
   every target is checked with `ctx.sessionPersistence.stat()`: it must exist,
-  must not be a delegated subagent Session, and its recorded `cwd` must match
-  the caller's workspace. A tampered roster cannot redirect a reminder to a
-  different workspace.
+  must not be a delegated subagent Session, must not be archived, and its recorded
+  `cwd` must match the caller's workspace. A tampered roster cannot redirect a
+  reminder to a different workspace. Cross-workspace nudge/dispatch is refused by
+  design.
+- **Cross-room lookup is read-only.** When an explicit target lives in another
+  configured room, the plugin only reads that room's roster to find the target's
+  own room and document path; it never writes into the other room or edits
+  someone else's registration.
 - **Roster is untrusted input.** Document names are re-validated on read
   (no `..`, path separators, traversal, or Windows reserved names); display names
   are stripped of control characters. Invalid entries are skipped with a warning.
@@ -283,19 +448,24 @@ plugin never deletes or rewrites another session's document.
 - **Path checks for references** resolve symlinks and reject anything outside
   the caller's workspace; only small `.md`/`.markdown`/`.txt` pointers are
   allowed.
+- Panel routes accept loopback or private-network peers only; writes require the
+  `x-handoff-hub: 1` header.
 
 ## Stability
 
 The plugin is intentionally boring:
 
-- no timers, filesystem watchers, polling loops, session-event writes, or system
-  prompt sections;
+- no background tasks by default; only when `autoRemind.enabled` is on does each
+  group get polling/debounce/merge timers, with `unref()`, serial polling, errors
+  logged rather than thrown, and all timers cleared on unload/reload;
+- no session-event writes, no `agent/*` listeners, no system prompt sections;
 - one `ctx.effect()` owns all tool registrations and unregisters them on unload;
 - per-target `Promise.allSettled` isolation — one stale peer cannot fail a batch;
+  Schedule calls carry a 15-second abort budget;
 - atomic `tmp + rename` writes, with a bounded retry for transient Windows
   rename locks;
 - bounded inputs and outputs (recipient cap, document cap, roster scan cap,
-  report line cap);
+  report line cap, per-room document scan cap);
 - the browser half only registers Slot components; the Host routes are
   loopback-only and the write path requires a custom header;
 - no third-party runtime imports — only Node built-ins.
@@ -304,6 +474,11 @@ The plugin is intentionally boring:
 
 - Each peer must register once, or be named explicitly in `targets`; the plugin
   never auto-nudges unregistered sessions.
+- Cross-room nudges work only with explicit `targets` (display name, session id
+  or unique suffix); a broadcast (`targets` omitted) covers only the caller's own
+  room.
+- A session registers in one room only; if its sessionId appears in several
+  room rosters, the first configured group wins.
 - Reading is asynchronous and not acknowledged. A peer can receive a reminder
   and still choose not to sync; the plugin cannot prove it read anything.
 - Two sessions joining with the same new document name can race; the room lock
@@ -355,8 +530,10 @@ node test/harness.mjs
 The offline harness uses a fake Cordis context and a real temporary directory.
 It covers registration, roster validation, tampered entries, duplicate names,
 path traversal, target auditing, failure isolation, references, leave, unload,
-targeted auto reminders, and the management panel routes. 45 integration cases
-plus the static manifest checks; CI runs both files on Node 22 and 24.
+reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
+named rooms (`groups`), cross-room nudges, and the management panel routes:
+**76 integration cases** plus the static manifest checks. CI runs both files on
+Node 22 and 24.
 
 ## License
 

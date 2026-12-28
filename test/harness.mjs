@@ -1315,6 +1315,128 @@ await testAsync('purge treats resume failures as stale and honours explicit sess
   assert.equal(d.deleted.length, 2)
 })
 
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Multiple rooms (groups)
+// ---------------------------------------------------------------------------------------------------------------------
+test('normalizes named groups and their default', () => {
+  const config = normalizeConfig({
+    groups: [
+      { id: 'default', directory: 'work/handoff' },
+      { id: 'b2d', directory: 'work/handoff-b2d', title: 'B2 / D' }
+    ],
+    defaultGroup: 'b2d'
+  })
+  assert.equal(config.groups.length, 2)
+  assert.equal(config.defaultGroup, 'b2d')
+  assert.deepEqual(config.groups.map((group) => group.id), ['default', 'b2d'])
+})
+
+test('keeps the legacy single-room shape when groups is absent', async () => {
+  const { roomGroups } = await import('../lib/config.js')
+  const config = normalizeConfig({ directory: 'work/legacy-room' })
+  assert.deepEqual(config.groups, [])
+  assert.deepEqual(roomGroups(config), [{ id: 'default', directory: 'work/legacy-room' }])
+})
+
+await testAsync('join with a group registers into that room only', async () => {
+  const fakeGroups = createFakeCtx({})
+  apply(fakeGroups.ctx, {
+    directory: 'work/handoff',
+    promptLanguage: 'zh',
+    nudgeDelaySeconds: 1,
+    maxRecipients: 8,
+    maxDocBytes: 2048,
+    groups: [
+      { id: 'default', directory: 'work/handoff' },
+      { id: 'b2d', directory: 'work/handoff-b2d', title: 'B2 / D' }
+    ],
+    defaultGroup: 'default'
+  })
+  await call(fakeGroups.registered, 'handoff_join', { group: 'b2d', name: 'B2', doc: 'b2.md', content: 'b2 doc' }, execFor('session-b2'))
+  const b2Room = join(workspace, 'work', 'handoff-b2d')
+  const roster = JSON.parse(await readFile(join(b2Room, '.handoff-hub', 'participants', 'session-b2.json'), 'utf8'))
+  assert.equal(roster.group, 'b2d')
+  assert.equal(roster.name, 'B2')
+  await assert.rejects(
+    () => readFile(join(room, '.handoff-hub', 'participants', 'session-b2.json'), 'utf8'),
+    /ENOENT/
+  )
+
+  const board = await call(fakeGroups.registered, 'handoff_board', {}, execFor('session-b2'))
+  contains(board.report, 'b2d', 'board group')
+  contains(board.report, b2Room, 'board room')
+})
+
+await testAsync('an unknown group is rejected with the available ids', async () => {
+  const fakeGroups = createFakeCtx({})
+  apply(fakeGroups.ctx, {
+    directory: 'work/handoff',
+    groups: [{ id: 'default', directory: 'work/handoff' }, { id: 'b2d', directory: 'work/handoff-b2d' }],
+    maxDocBytes: 2048
+  })
+  const rejected = await call(fakeGroups.registered, 'handoff_join', { group: 'nope', name: 'X', content: 'x' }, execFor('session-x'))
+  contains(rejected.report, 'unknown handoff group', 'unknown group error')
+})
+
+await testAsync('panel lists every group and scopes members to the selected one', async () => {
+  const fakePanel = createFakeCtx({ agents: [{ id: 'session-b2', status: 'idle', session: { id: 'session-b2', header: { cwd: workspace } } }] })
+  const config = normalizeConfig({
+    directory: 'work/handoff',
+    groups: [
+      { id: 'default', directory: 'work/handoff' },
+      { id: 'b2d', directory: 'work/handoff-b2d' }
+    ],
+    defaultGroup: 'b2d'
+  })
+  apply(fakePanel.ctx, config)
+  await call(fakePanel.registered, 'handoff_join', { group: 'b2d', name: 'B2', doc: 'b2.md', content: 'b2 doc' }, execFor('session-b2'))
+
+  const selected = await buildPanelState(fakePanel.ctx, config, { status: () => ({ enabled: false }) }, 'b2d')
+  assert.equal(selected.group, 'b2d')
+  assert.deepEqual(selected.groups.map((entry) => entry.id), ['default', 'b2d'])
+  assert.deepEqual(selected.participants.map((entry) => entry.name), ['B2'])
+
+  const fallback = await buildPanelState(fakePanel.ctx, config, { status: () => ({ enabled: false }) })
+  assert.equal(fallback.group, 'b2d')
+  await assert.rejects(
+    () => buildPanelState(fakePanel.ctx, config, { status: () => ({ enabled: false }) }, 'missing'),
+    /unknown handoff group "missing"/
+  )
+})
+
+
+await testAsync('a cross-room nudge names the target room instead of inviting a re-join', async () => {
+  const fakeX = createFakeCtx({ agents: [
+    { id: 'session-self', status: 'idle', session: { id: 'session-self', header: { cwd: workspace } } },
+    { id: 'session-b2', status: 'idle', session: { id: 'session-b2', header: { cwd: workspace } } }
+  ] })
+  apply(fakeX.ctx, {
+    directory: 'work/handoff',
+    promptLanguage: 'zh',
+    nudgeDelaySeconds: 1,
+    maxRecipients: 8,
+    maxDocBytes: 4096,
+    groups: [
+      { id: 'default', directory: 'work/handoff' },
+      { id: 'b2d', directory: 'work/handoff-b2d' }
+    ],
+    defaultGroup: 'default'
+  })
+  await call(fakeX.registered, 'handoff_join', { name: 'SELF', doc: 'self.md', content: 'self doc' }, execFor('session-self'))
+  await call(fakeX.registered, 'handoff_join', { group: 'b2d', name: 'B2', doc: 'b2.md', content: 'b2 doc' }, execFor('session-b2'))
+
+  const result = await call(fakeX.registered, 'handoff_nudge', { targets: ['session-b2'] }, execFor('session-self'))
+  const created = fakeX.created.at(-1)
+  assert.ok(created, result.report)
+  const prompt = created.request.prompt
+  const b2Room = join(workspace, 'work', 'handoff-b2d')
+  contains(prompt, b2Room, 'target room')
+  notContains(prompt, '尚未登记', 'cross-room prompt must not claim the target is unregistered')
+  contains(prompt, join(b2Room, 'b2.md'), 'target document')
+  contains(prompt, '组 b2d', 'target group label')
+})
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------------------------------------------------

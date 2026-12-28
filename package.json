@@ -1,7 +1,7 @@
 {
   "name": "dsh-handoff-hub",
-  "version": "1.2.4",
-  "description": "Simultaneous handoff-document sync for independent DeepSeek Harness sessions: targeted reminders, Router-to-Worker task dispatch, stale-queue purge, and a session-group panel.",
+  "version": "1.3.0",
+  "description": "Simultaneous handoff-document sync for independent DeepSeek Harness sessions: multiple named rooms (groups), targeted reminders, Router-to-Worker dispatch, stale-queue purge, and a session-group panel.",
   "type": "module",
   "license": "MIT",
   "repository": {

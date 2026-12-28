@@ -1,5 +1,41 @@
 # Changelog
 
+## 1.3.0 — 2026-12-28
+
+- **Named rooms (`groups`)**: a profile can define isolated handoff rooms as
+  `groups: [{ id, directory, title? }]` (up to eight entries; an
+  `id -> directory` map is also accepted), together with `defaultGroup`. A
+  session binds to a room with `handoff_join(group: "...")`; the binding is
+  recorded in its roster entry, and later `handoff_board`, `handoff_nudge`,
+  `handoff_leave`, `handoff_nudge_status`, `handoff_dispatch` and
+  `handoff_purge_stale` calls use the caller's own room. An unknown id is
+  rejected with `unknown_group` and the list of available ids. Profiles without
+  `groups` keep the legacy single-room shape (`default`); relative room
+  directories still resolve against the calling workspace, absolute ones are
+  used as-is.
+- **Cross-room nudges**: explicit `targets` registered in another configured
+  room are located read-only and their reminder names the target's own room,
+  group and document path instead of inviting it to re-join the caller's room.
+  Broadcasts (`targets` omitted) still cover only the caller's room.
+- **Per-room directory watchers**: `autoRemind` starts one watcher per configured
+  group, each with its own health state; `handoff_board` reports the caller's
+  group and the configured group ids, and the panel exposes per-group watcher
+  status. Deleted documents no longer enter the pending change set, so
+  automatic reminders only trigger for documents present in the latest snapshot.
+- **Panel group selector**: the browser panel lists every configured group and
+  scopes members, actions and invitations to the selected one
+  (`GET /handoff-hub/state?group=…`, `POST /handoff-hub/action` body `group`).
+  Invitations name the selected group; unknown groups return HTTP 400
+  `unknown_group`.
+- **Bundle patch defaults**: the shipped `cordis.patch.yml` now matches the
+  documented opt-in defaults (`autoRemind.enabled: false`, `pollSeconds: 10`)
+  instead of the local-workspace override (`true` / 5 s). Profiles that set
+  their own `autoRemind` row keep their values.
+- Test suite grows to 76 integration cases plus static manifest checks (new
+  coverage: group normalization and default, legacy single-room shape, joining a
+  group, unknown-group rejection, panel scoping per group, cross-room nudge
+  prompt naming the target room).
+
 ## 1.2.4 — 2026-11-19
 
 - **`handoff_dispatch`**: Router → Worker task assignment over the Schedule

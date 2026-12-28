@@ -1,6 +1,7 @@
 # Handoff Hub — workspace-local handoff synchronization for sibling model sessions.
 # The room directory is resolved relative to each calling session's working directory
-# unless an absolute path is supplied. All tools are Host-only.
+# unless an absolute path is supplied. Optional named rooms can be added with
+# `groups` here or in the profile's cordis.patch.yml override.
 - insert:
     - id: handoff-hub
       name: 'dsh-handoff-hub'
@@ -13,12 +14,12 @@
         # Opt-in: deleting ended tasks makes the Schedule service inject a
         # no-op "[SCHEDULE CHANGE]" notice into every involved live session.
         cleanupEndedTasks: false
-        # Local workspace: directory-change auto reminder is ON with a 30s
-        # debounce and a 5s poll. Set enabled: false to switch it off.
+        # Opt-in directory-change auto reminder. Off by default; set enabled:
+        # true to watch each room and nudge stale registered peers.
         autoRemind:
-          enabled: true
+          enabled: false
           debounceSeconds: 30
-          pollSeconds: 5
+          pollSeconds: 10
           mergeSeconds: 60
         autoNudgeCooldownMinutes: 10
         autoNudgeDailyCap: 24

@@ -27,7 +27,10 @@ import {
   readParticipants,
   removeParticipant,
   resolveReference,
+  resolveCallerRoom,
+  resolveGroup,
   resolveRoom,
+  listGroups,
   validateDocName,
   validateName,
   validateTargetSessionId,
@@ -73,6 +76,10 @@ const JOIN_PARAMETERS = Object.freeze({
   type: 'object',
   additionalProperties: false,
   properties: {
+    group: {
+      type: 'string',
+      description: 'Optional room group id to register into (configured under `groups`). Omit to use the default group.'
+    },
     name: {
       type: 'string',
       description: 'Display name this session uses in the handoff room, at most 48 characters and unique in the room (for example: codex).'
@@ -303,6 +310,50 @@ function makeDefinition(ctx, config, autoRemind, toolName, description, paramete
   }
 }
 
+
+/** Resolve the room this caller is bound to (first group whose roster has it). */
+async function callerRoom(ctx, config, agent) {
+  const sessionId = callerSessionId(agent)
+  return resolveCallerRoom(ctx, config, agent, sessionId)
+}
+
+/**
+ * For every requested target, find the room IT is registered in (which may be a
+ * different group than the caller's). Returns `sessionId -> { room, group, doc }`
+ * for targets found outside the caller's room; targets inside it are omitted so
+ * the caller's already-read roster stays authoritative.
+ */
+async function mapForeignTargets(ctx, config, agent, participants, targetIds) {
+  const found = new Map()
+  const groups = listGroups(config)
+  if (groups.length < 2 || targetIds.length === 0) return found
+  const localIds = new Set(participants.map((participant) => participant.sessionId))
+  const pending = targetIds.filter((id) => !localIds.has(id))
+  if (pending.length === 0) return found
+  for (const group of groups) {
+    if (pending.length === 0) break
+    let room
+    try {
+      room = resolveRoom(ctx, config, agent, group)
+    } catch {
+      continue
+    }
+    let foreign
+    try {
+      foreign = (await readParticipants(room)).participants
+    } catch {
+      continue
+    }
+    for (const participant of foreign) {
+      const index = pending.indexOf(participant.sessionId)
+      if (index < 0) continue
+      pending.splice(index, 1)
+      found.set(participant.sessionId, { room, group: group.id, doc: participant.doc })
+    }
+  }
+  return found
+}
+
 function warn(ctx, message) {
   try {
     ctx.logger?.warn?.(`handoff-hub: ${message}`)
@@ -317,8 +368,8 @@ function warn(ctx, message) {
 
 async function runBoard(ctx, config, _args, exec, autoRemind) {
   const agent = exec.agent
-  const room = resolveRoom(ctx, config, agent)
   const sessionId = callerSessionId(agent)
+  const { room, group } = await resolveCallerRoom(ctx, config, agent, sessionId)
   const { participants, warnings } = await readParticipants(room)
   const selfEntry = participants.find((participant) => participant.sessionId === sessionId)
 
@@ -349,6 +400,8 @@ async function runBoard(ctx, config, _args, exec, autoRemind) {
   return boardReport({
     language: config.promptLanguage,
     room,
+    group: group.id,
+    groups: listGroups(config).map((entry) => ({ id: entry.id, title: entry.title ?? '', directory: entry.directory })),
     self,
     peers,
     unregistered: await listLiveSessions(ctx, agent, room, participants),
@@ -371,16 +424,17 @@ function compareDocs(left, right) {
 /* ------------------------------------------------------------------------------------------------------------------ */
 
 async function runJoin(ctx, config, args, exec, autoRemind) {
-  const room = resolveRoom(ctx, config, exec.agent)
+  const group = resolveGroup(config, args.group)
+  const room = resolveRoom(ctx, config, exec.agent, group)
   const release = await acquireRoomLock(room)
   try {
-    return await joinLocked(ctx, config, args, exec, room, autoRemind)
+    return await joinLocked(ctx, config, args, exec, room, autoRemind, group.id)
   } finally {
     await release()
   }
 }
 
-async function joinLocked(ctx, config, args, exec, room, autoRemind) {
+async function joinLocked(ctx, config, args, exec, room, autoRemind, groupId) {
   const agent = exec.agent
   const sessionId = callerSessionId(agent)
   const language = config.promptLanguage
@@ -431,7 +485,8 @@ async function joinLocked(ctx, config, args, exec, room, autoRemind) {
     doc,
     cwd: callerCwd(ctx, agent),
     joinedAt: self?.joinedAt ?? now,
-    updatedAt: now
+    updatedAt: now,
+    ...(typeof groupId === 'string' && groupId ? { group: groupId } : {})
   })
 
   const meta = await readDocMeta(room, doc)
@@ -493,7 +548,7 @@ function describeMeta(meta, language) {
 
 async function runLeave(ctx, config, _args, exec) {
   const agent = exec.agent
-  const room = resolveRoom(ctx, config, agent)
+  const { room } = await callerRoom(ctx, config, agent)
   const sessionId = callerSessionId(agent)
   const language = config.promptLanguage
   const release = await acquireRoomLock(room)
@@ -537,7 +592,7 @@ async function runNudge(ctx, config, args, exec) {
     throw new HubError('subagent_session', 'handoff_nudge must be called from a main session, not from a delegated subagent.')
   }
 
-  const room = resolveRoom(ctx, config, agent)
+  const { room } = await callerRoom(ctx, config, agent)
   const sessionId = callerSessionId(agent)
   const language = config.promptLanguage
   const { participants } = await readParticipants(room)
@@ -622,6 +677,12 @@ async function runNudge(ctx, config, args, exec) {
   docs.sort(compareDocs)
 
   const bySession = new Map(participants.map((participant) => [participant.sessionId, participant]))
+  // Cross-room nudge: a target may be registered in another room. Build a
+  // session -> {room, document} map for every configured group so the delivered
+  // prompt names the target's OWN room and document. Without this, a target that
+  // lives elsewhere reads "not registered yet" and re-joins the caller's room,
+  // which silently merges two rooms — the 2026-11-24 incident.
+  const foreignTargets = await mapForeignTargets(ctx, config, agent, participants, audited)
   // One queue snapshot for the whole fan-out. A nudge must merge into any
   // unsent handoff reminder for the same target (manual or automatic) instead
   // of creating the second or third queued copy.
@@ -636,11 +697,15 @@ async function runNudge(ctx, config, args, exec) {
     audited.map(async (targetId) => {
       const target = bySession.get(targetId)
       const targetName = target?.name ?? `session ${shortId(targetId)}`
+      const home = foreignTargets.get(targetId)
+      const targetRoom = home?.room ?? room
+      const targetDoc = home?.doc ? docPath(home.room, home.doc) : target ? docPath(room, target.doc) : undefined
       const prompt = nudgePrompt({
         language,
         callerName,
-        room,
-        targetDoc: target ? docPath(room, target.doc) : undefined,
+        room: targetRoom,
+        targetDoc,
+        group: home?.group,
         docs: docs.filter((entry) => entry.sessionId !== targetId),
         references,
         note
@@ -724,7 +789,7 @@ async function runDispatch(ctx, config, args, exec) {
   const task = rawTask
   const acceptance = rawAcceptance
 
-  const room = resolveRoom(ctx, config, agent)
+  const { room } = await callerRoom(ctx, config, agent)
   const sessionId = callerSessionId(agent)
   const language = config.promptLanguage
   const { participants } = await readParticipants(room)
@@ -830,7 +895,7 @@ async function runPurgeStale(ctx, config, args, exec) {
   if (isDelegated(agent)) {
     throw new HubError('subagent_session', 'handoff_purge_stale must be called from a main session, not from a delegated subagent.')
   }
-  const room = resolveRoom(ctx, config, agent)
+  const { room } = await callerRoom(ctx, config, agent)
   const sessionId = callerSessionId(agent)
   const workspace = comparablePath(callerCwd(ctx, agent))
   const dryRun = args.dryRun === true
@@ -1007,7 +1072,7 @@ async function listPendingReminders(ctx, participants, limit = 10) {
 
 async function runNudgeStatus(ctx, config, args, exec, autoRemind) {
   const language = config.promptLanguage
-  const room = resolveRoom(ctx, config, exec.agent)
+  const { room } = await callerRoom(ctx, config, exec.agent)
   const { participants } = await readParticipants(room)
   const bySession = new Map(participants.map((participant) => [participant.sessionId, participant]))
   const retryState = autoRemind?.status?.().watcher?.retries ?? {}
