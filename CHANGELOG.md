@@ -1,5 +1,24 @@
 # Changelog
 
+## 2.0.1 — 2026-12-29
+
+- **Panel UI: themed room switcher instead of native selects.** The management
+  page replaces both native `<select>` dropdowns (handoff group and chat
+  channel) with pill buttons styled from the DSH theme tokens. This fixes the
+  dark-theme dropdown popup that rendered white with nearly invisible option
+  text, and removes the two side-by-side selectors that made handoff groups and
+  chat channels look like duplicates.
+- The switcher has two labelled rows, each with a one-line purpose hint:
+  **Handoff groups** (handoff-document sync; auto-remind, members, invite,
+  remove, nudge) and **Chat channels** (chat-bus rooms and progress board;
+  messages, tasks, posting as `user`). Selecting a row shows only that kind of
+  content; the active pill uses the theme brand color and `aria-pressed`.
+  Channels show their message/task counts (`14 msg · 1 task`); mobile keeps
+  44 px touch targets.
+- Rendering is covered by `dev/render-states.mjs` (handoff, z7 chat, b2d and ly
+  views; asserts no `<select>`/`<option>` elements). Integration harness stays
+  at 81/81.
+
 ## 2.0.0 — 2026-12-29
 
 **Major release.** Handoff Hub 2.0 is the big release of the handoff room: the

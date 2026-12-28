@@ -85,8 +85,7 @@ you already use.
   `progress_list` / `progress_get` read and append the same `chat.jsonl`, `progress.jsonl`,
   `channels.json` and `members.json` files as the standalone `chat-bus.mjs` MCP server,
   under `chatBus.directory`; channels (`z7`, `z7-battery`, `proj-b`, …) stay isolated.
-- **Chat panel** — channel selector with message/task counts, the selected channel's
-  latest 50 messages and progress tasks, and a composer that posts as `user`.
+- **Chat panel** — a theme-aware room switcher (handoff groups row + chat channels row with purpose hints and message/task counts, pill buttons with no native select), the selected channel's latest 50 messages and progress tasks, and a composer that posts as `user`.
 
 The plugin never calls a model API. It enqueues an ordinary user-role message
 through DSH's shipped [`ctx.schedule`](https://github.com/deepseek-ai/deepseek-harness)
@@ -235,22 +234,21 @@ defaultGroup: default
 ## Session group panel
 
 The package ships a browser half (`dsh.client`) that adds a **Sessions** entry to
-the sidebar and a full management page. It shows the selected room, registered
-sessions, each document's size/time, live status, and unregistered live sessions
-in the same workspace. Actions:
+the sidebar and a full management page. At the top of the page is a **room
+switcher** made of theme-token pill buttons (no native `<select>`, so there is no
+unthemed white popup): an upper row for **Handoff groups** and a lower row for
+**Chat channels**, each with a one-line purpose hint. Selecting a handoff group
+shows the handoff cards; selecting a channel shows the chat and progress cards.
 
-- **Group selector** — when several groups are configured, a selector appears
-  next to the room line (`title (id)`); viewing, nudging, removing and inviting
-  all apply to the selected group;
-- **Nudge** one member or **Nudge all**;
-- **Remove** a member (roster only; the handoff document is kept);
-- **Invite** an unregistered live session (sends a Schedule invitation, does not
-  register on that session's behalf; the invitation names the selected group);
-- **Auto reminder** switch — runtime-only; a reload restores the configured value.
-- **Chat channels (chat-bus)** — a channel selector lists every declared and observed
-  channel (`general`, `z7`, `z7-battery`, `z7-nlog`, `proj-b`, …) with its message/task
-  counts; the card shows the selected channel's latest 50 messages (each preview capped at
-  2000 characters) and progress tasks, and a textarea posts to the selected channel as
+- **Handoff groups (upper row)** — the selected group shows the auto-reminder
+  switch (runtime-only; reload restores the configured value), registered members
+  with **Nudge** / **Nudge all** / **Remove** (roster only; the document is kept),
+  and unregistered live sessions with **Invite** (a Schedule invitation that names
+  the selected group and never registers on the session's behalf).
+- **Chat channels (lower row)** — every declared and observed channel (`general`,
+  `z7`, `z7-battery`, `z7-nlog`, `proj-b`, …) with message/task counts
+  (`14 msg · 1 task`); the selected channel shows its latest 50 messages (each
+  preview capped at 2000 characters) and progress tasks, and a textarea posts as
   `user` (`POST /handoff-hub/action` with `action: "chat_post"`, behind the same
   `x-handoff-hub: 1` + loopback/private-network guard).
 

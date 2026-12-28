@@ -262,7 +262,13 @@ in the latest snapshot.
 ## Management panel
 
 The browser half registers a `sidebar.panellist` entry and a `main` page. The page
-reads `GET /handoff-hub/state` (optional
+header renders a themed room switcher of pill buttons built from `--dsw-alias-*`
+tokens (no native `<select>`): one row for **Handoff groups** and one for **Chat
+channels**, each with a one-line purpose hint. Selecting a handoff group renders the
+auto-reminder switch, registered members and unregistered live sessions; selecting a
+channel renders its messages, progress tasks and the `user` composer, so the two
+concepts are presented as different room kinds instead of two competing selectors.
+The page reads `GET /handoff-hub/state` (optional
 `?group=<id>` and `?channel=<id>`) and writes through
 `POST /handoff-hub/action` (optional `group` in the body). Both routes are
 loopback/private-network-only; writes require the `x-handoff-hub` header. The Host

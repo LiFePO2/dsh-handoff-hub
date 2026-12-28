@@ -25,7 +25,12 @@ window.__ModuleLoader__.load({
     const DICT_ZH = {
       nav: '对话组',
       title: '对话组',
-      subtitle: '同一工作区的模型会话，通过交接文档保持同步。',
+      subtitle: '交接文档、群聊频道与进度板，统一在一个面板里。',
+      handoffGroups: '交接组',
+      handoffGroupsHint: '模型会话用交接文档互相同步：自动提醒、邀请、移出都作用于选中的交接组。',
+      chatChannels: '群聊频道',
+      chatChannelsHint: 'DSH 与 Codex 的聊天室和进度板（chat-bus）；与交接组互不影响。',
+      chatEmptyChannels: '还没有可用的群聊频道（未找到 chat-bus 数据目录）。',
       room: '交接室',
       group: '会话组',
       refresh: '刷新',
@@ -61,7 +66,8 @@ window.__ModuleLoader__.load({
       working: '处理中…',
       close: '关闭',
       loadErrorHint: '确认插件已启用，或刷新页面后重试。',
-      chatTitle: '群聊频道（chat-bus）',
+      chatTitle: '群聊与进度板',
+      chatChannelCounts: (messages, tasks) => `${messages} 条 · ${tasks} 任务`,
       chatChannel: '频道',
       chatEmpty: '这个频道还没有消息。',
       chatNoTasks: '这个频道还没有进度任务。',
@@ -70,13 +76,18 @@ window.__ModuleLoader__.load({
       chatSent: '已发送',
       chatTasks: '进度板',
       chatUnavailable: '未找到 chat-bus 数据目录（可在配置 chatBus.directory 指定）。',
-      chatHint: '与 DSH / Codex 共享的群聊房间；交接组与聊天频道都在这个面板里。'
+      chatHint: '当前频道：与 DSH / Codex 共享的聊天室；下方显示最近消息与进度任务。'
     }
 
     const DICT_EN = {
       nav: 'Sessions',
       title: 'Session group',
-      subtitle: 'Model sessions in one workspace, kept in sync through handoff documents.',
+      subtitle: 'Handoff documents, chat channels and the progress board in one panel.',
+      handoffGroups: 'Handoff groups',
+      handoffGroupsHint: 'Sessions sync handoff documents here: auto-remind, invite and remove apply to the selected group.',
+      chatChannels: 'Chat channels',
+      chatChannelsHint: 'DSH ↔ Codex chat rooms and progress board (chat-bus); independent from handoff groups.',
+      chatEmptyChannels: 'No chat channel available (chat-bus directory not found).',
       room: 'Handoff room',
       group: 'Group',
       refresh: 'Refresh',
@@ -112,7 +123,8 @@ window.__ModuleLoader__.load({
       working: 'Working…',
       close: 'Close',
       loadErrorHint: 'Check that the plugin is enabled, then refresh the page and retry.',
-      chatTitle: 'Chat channels (chat-bus)',
+      chatTitle: 'Chat & progress board',
+      chatChannelCounts: (messages, tasks) => `${messages} msg · ${tasks} task`,
       chatChannel: 'Channel',
       chatEmpty: 'No messages in this channel yet.',
       chatNoTasks: 'No progress tasks in this channel yet.',
@@ -121,7 +133,7 @@ window.__ModuleLoader__.load({
       chatSent: 'Sent',
       chatTasks: 'Progress board',
       chatUnavailable: 'chat-bus data directory not found (set chatBus.directory in the config).',
-      chatHint: 'Shared chat rooms for DSH / Codex; handoff groups and chat channels live in this panel.'
+      chatHint: 'Selected channel: a shared DSH / Codex room; recent messages and progress tasks below.'
     }
 
     const CSS = `
@@ -193,6 +205,21 @@ window.__ModuleLoader__.load({
       .hh-error { margin-top: 16px; padding: 18px; border: 1px solid var(--dsw-alias-state-error-primary);
         border-radius: 12px; color: var(--dsw-alias-state-error-primary); font-size: 13px; }
       .hh-error p { margin: 4px 0 12px; color: var(--dsw-alias-label-secondary); }
+      .hh-switcher { display: flex; flex-direction: column; gap: 14px; }
+      .hh-switch-row { display: flex; align-items: flex-start; gap: 16px; }
+      .hh-switch-label { flex: 0 0 240px; min-width: 0; }
+      .hh-switch-label .hh-muted { margin-top: 4px; line-height: 1.45; }
+      .hh-pills { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 auto; min-width: 0; align-items: center; }
+      .hh-pill { appearance: none; cursor: pointer; display: inline-flex; align-items: baseline; gap: 6px;
+        min-height: 32px; padding: 4px 12px; border-radius: 999px; border: 1px solid var(--dsw-alias-border-l2);
+        background: transparent; color: var(--dsw-alias-label-primary); font: inherit; font-size: 13px; line-height: 1.3; }
+      .hh-pill:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent); }
+      .hh-pill:focus-visible { outline: 2px solid var(--dsw-alias-brand-primary); outline-offset: 2px; }
+      .hh-pill-active { border-color: var(--dsw-alias-brand-primary); color: var(--dsw-alias-brand-primary);
+        background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent); font-weight: 600; }
+      .hh-pill-count { font-size: 11px; font-weight: 400; color: var(--dsw-alias-label-secondary); }
+      .hh-pill-active .hh-pill-count { color: var(--dsw-alias-brand-primary); opacity: 0.85; }
+      .hh-switch-divider { height: 1px; background: var(--dsw-alias-border-l1); }
       .hh-chat-list { margin-top: 12px; max-height: 360px; overflow-y: auto; border-top: 1px solid var(--dsw-alias-border-l1); }
       .hh-chat-msg { padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); }
       .hh-chat-meta { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
@@ -201,6 +228,7 @@ window.__ModuleLoader__.load({
       .hh-chat-input { flex: 1 1 auto; min-height: 44px; max-height: 140px; resize: vertical; padding: 8px 10px;
         border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit;
         font: inherit; font-size: 13px; box-sizing: border-box; }
+      .hh-chat-input::placeholder { color: var(--dsw-alias-label-secondary); opacity: 1; }
       .hh-page { font-size: var(--dsh-content-font-size, 14px); overscroll-behavior: contain; }
       .hh-mobile-entry { display: none; }
       .hh-mobile-chip { appearance: none; cursor: pointer; min-height: 44px; padding: 0 14px;
@@ -229,6 +257,9 @@ window.__ModuleLoader__.load({
         .hh-switch { width: 52px; height: 44px; border-radius: 22px; }
         .hh-switch::after { width: 36px; height: 36px; top: 4px; left: 4px; }
         .hh-switch.hh-on::after { transform: translateX(8px); }
+        .hh-switch-row { flex-direction: column; gap: 8px; }
+        .hh-switch-label { flex: none; }
+        .hh-pill { min-height: 44px; padding: 8px 14px; }
         .hh-chat-compose { flex-direction: column; align-items: stretch; }
         .hh-chat-input { width: 100%; }
         .hh-name { font-size: 14px; }
@@ -442,6 +473,7 @@ window.__ModuleLoader__.load({
       const locale = useSyncExternalStore(subscribe, getSnapshot, getSnapshot)
       const localeActive = locale && typeof locale === 'object' ? locale.active : 'zh'
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
+      const [view, setView] = useState('handoff')
       const [group, setGroup] = useState('')
       const [channel, setChannel] = useState('')
       const [draft, setDraft] = useState('')
@@ -521,6 +553,10 @@ window.__ModuleLoader__.load({
       const chatChannels = Array.isArray(chat?.channels) ? chat.channels : []
       const chatMessages = Array.isArray(chat?.messages) ? chat.messages : []
       const chatTasks = Array.isArray(chat?.tasks) ? chat.tasks : []
+      const activeView = view === 'chat' ? 'chat' : 'handoff'
+      const selectedGroup = group || data?.group || groups.find((entry) => entry.id === 'default')?.id || groups[0]?.id || ''
+      const selectedChat = channel || chat?.selected || chatChannels[0]?.channel || ''
+      const chatPending = activeView === 'chat' && chatReady && chat?.selected !== selectedChat
 
       if (state.status === 'loading' && !data) {
         return h('div', { className: 'hh-page' }, h('style', null, CSS), h('div', { className: 'hh-inner' },
@@ -553,185 +589,223 @@ window.__ModuleLoader__.load({
             }, tr('refresh'))
           )
         ),
-        data?.room ? h('div', { className: 'hh-room' },
-          groups.length > 1
-            ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', marginRight: '10px' } },
-              h('span', null, `${tr('group')}:`),
-              h('select', {
-                value: data.group || groups[0]?.id || '',
-                onChange: (event) => setGroup(event.target.value),
-                style: { minHeight: '28px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'inherit' }
-              }, groups.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.title ? `${entry.title} (${entry.id})` : entry.id))))
-            : null,
-          `${tr('room')}: `, h('code', null, data.room)) : null,
-        h('section', { className: 'hh-card' },
-          h('div', { className: 'hh-card-head' },
-            h('h2', { className: 'hh-card-title' }, tr('chatTitle')),
-            chatReady && chatChannels.length > 0
-              ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' } },
-                  h('span', null, `${tr('chatChannel')}:`),
-                  h('select', {
-                    value: chat.selected || chatChannels[0]?.channel || '',
-                    onChange: (event) => setChannel(event.target.value),
-                    style: { minHeight: '28px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'inherit' }
-                  }, chatChannels.map((entry) => h('option', { key: entry.channel, value: entry.channel },
-                    `${entry.title ? `${entry.title} (${entry.channel})` : entry.channel} · ${entry.messages} msg / ${entry.tasks} task`)))
-                )
-              : null
-          ),
-          !chatReady
-            ? h('div', { className: 'hh-empty' }, tr('chatUnavailable'))
-            : h('div', null,
-                h('div', { className: 'hh-muted', style: { marginTop: 6 } }, tr('chatHint')),
-                h('div', { className: 'hh-chat-list' },
-                  chatMessages.length === 0
-                    ? h('div', { className: 'hh-empty' }, tr('chatEmpty'))
-                    : chatMessages.map((message, index) => h('div', { className: 'hh-chat-msg', key: message.id || index },
-                        h('div', { className: 'hh-chat-meta' },
-                          h('strong', null, message.from),
-                          h('span', { className: 'hh-muted' }, ` · ${formatTime(message.ts)}`)
-                        ),
-                        h('div', { className: 'hh-chat-text' }, message.text)
-                      ))
-                ),
-                h('div', { className: 'hh-chat-compose' },
-                  h('textarea', {
-                    className: 'hh-chat-input',
-                    rows: 2,
-                    value: draft,
-                    placeholder: tr('chatPlaceholder'),
-                    onChange: (event) => setDraft(event.target.value),
-                    onKeyDown: (event) => {
-                      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && draft.trim() && !busy) {
-                        event.preventDefault()
-                        void act('chat_post', { channel: chat.selected, text: draft }, 'chat_post')
-                      }
-                    }
-                  }),
-                  h('button', {
-                    type: 'button',
-                    className: 'hh-btn hh-btn-primary',
-                    disabled: Boolean(busy) || !draft.trim() || !chat.selected,
-                    onClick: () => void act('chat_post', { channel: chat.selected, text: draft }, 'chat_post')
-                  }, tr('chatPost'))
-                ),
-                h('div', { className: 'hh-card-head', style: { marginTop: 16 } },
-                  h('h3', { className: 'hh-card-title' }, `${tr('chatTasks')} · ${chatTasks.length}`)
-                ),
-                chatTasks.length === 0
-                  ? h('div', { className: 'hh-empty' }, tr('chatNoTasks'))
-                  : chatTasks.map((task) => h('div', { className: 'hh-row', key: task.task },
-                      h('div', { className: 'hh-main' },
-                        h('div', { className: 'hh-name' },
-                          h('span', null, task.task),
-                          h('span', { className: 'hh-badge hh-badge-idle' }, task.status),
-                          task.owner ? h('span', { className: 'hh-sid' }, task.owner) : null
-                        ),
-                        task.title ? h('div', { className: 'hh-doc' }, task.title) : null,
-                        task.note ? h('div', { className: 'hh-doc' }, task.note) : null,
-                        h('div', { className: 'hh-muted' }, `${formatTime(task.updatedAt)} · ${task.updatedBy || ''}`)
-                      )
-                    ))
-              )
-        ),
         notice ? h('div', {
           className: `hh-notice ${notice.kind === 'error' ? 'hh-notice-error' : 'hh-notice-ok'}`,
           role: 'status'
         }, notice.text) : null,
-        h('section', { className: 'hh-card' },
-          h('div', { className: 'hh-auto-line' },
-            h('div', null,
-              h('h2', { className: 'hh-card-title' }, tr('autoTitle')),
-              h('div', { className: 'hh-muted', style: { marginTop: 4 } }, tr('autoHint'))
+        h('section', { className: 'hh-card hh-switcher' },
+          h('div', { className: 'hh-switch-row' },
+            h('div', { className: 'hh-switch-label' },
+              h('h2', { className: 'hh-card-title' }, tr('handoffGroups')),
+              h('div', { className: 'hh-muted' }, tr('handoffGroupsHint'))
             ),
-            h('button', {
-              type: 'button',
-              role: 'switch',
-              'aria-checked': autoOn,
-              'aria-label': tr('autoTitle'),
-              className: `hh-switch${autoOn ? ' hh-on' : ''}`,
-              disabled: Boolean(busy),
-              onClick: () => void act('auto', { enabled: !autoOn }, 'auto')
-            })
+            h('div', { className: 'hh-pills', role: 'group', 'aria-label': tr('handoffGroups') },
+              groups.length === 0
+                ? h('span', { className: 'hh-muted' }, '—')
+                : groups.map((entry) => {
+                    const active = activeView === 'handoff' && selectedGroup === entry.id
+                    return h('button', {
+                      key: `handoff:${entry.id}`,
+                      type: 'button',
+                      className: `hh-pill${active ? ' hh-pill-active' : ''}`,
+                      'aria-pressed': active,
+                      onClick: () => {
+                        setGroup(entry.id)
+                        setView('handoff')
+                      }
+                    }, entry.title ? `${entry.title} (${entry.id})` : entry.id)
+                  })
+            )
+          ),
+          h('div', { className: 'hh-switch-divider' }),
+          h('div', { className: 'hh-switch-row' },
+            h('div', { className: 'hh-switch-label' },
+              h('h2', { className: 'hh-card-title' }, tr('chatChannels')),
+              h('div', { className: 'hh-muted' }, tr('chatChannelsHint'))
+            ),
+            h('div', { className: 'hh-pills', role: 'group', 'aria-label': tr('chatChannels') },
+              chatChannels.length === 0
+                ? h('span', { className: 'hh-muted' }, tr('chatEmptyChannels'))
+                : chatChannels.map((entry) => {
+                    const active = activeView === 'chat' && selectedChat === entry.channel
+                    return h('button', {
+                      key: `chat:${entry.channel}`,
+                      type: 'button',
+                      className: `hh-pill${active ? ' hh-pill-active' : ''}`,
+                      'aria-pressed': active,
+                      onClick: () => {
+                        setChannel(entry.channel)
+                        setView('chat')
+                      }
+                    },
+                      h('span', null, entry.title ? `${entry.title} (${entry.channel})` : entry.channel),
+                      h('span', { className: 'hh-pill-count' }, tr('chatChannelCounts', entry.messages, entry.tasks))
+                    )
+                  })
+            )
           )
         ),
-        h('section', { className: 'hh-card' },
-          h('div', { className: 'hh-card-head' },
-            h('h2', { className: 'hh-card-title' }, `${tr('members')} · ${tr('memberCount', members.length)}`),
-            h('button', {
-              type: 'button',
-              className: 'hh-btn hh-btn-primary',
-              disabled: Boolean(busy) || members.length === 0,
-              onClick: () => void act('nudge', {}, 'nudge-all')
-            }, tr('nudgeAll'))
-          ),
-          members.length === 0
-            ? h('div', { className: 'hh-empty' }, tr('empty'))
-            : members.map((member) => h('div', { className: 'hh-row', key: member.sessionId },
-              h('div', { className: 'hh-main' },
-                h('div', { className: 'hh-name' },
-                  h('span', null, member.name),
-                  h('span', { className: `hh-badge ${member.live ? 'hh-badge-live' : 'hh-badge-idle'}` },
-                    member.live ? tr('live') : tr('idle')),
-                  h('span', { className: 'hh-sid' }, shortId(member.sessionId))
-                ),
-                h('div', { className: 'hh-doc' },
-                  member.doc,
-                  member.meta?.exists
-                    ? ` · ${formatBytes(member.meta.bytes)} · ${tr('updated', formatTime(member.meta.mtimeMs))}`
-                    : ` · ${tr('missingDoc')}`
-                ),
-                h('div', { className: 'hh-path', title: member.absolute }, member.absolute)
-              ),
-              h('div', { className: 'hh-row-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'hh-btn',
-                  disabled: Boolean(busy),
-                  onClick: () => void act('nudge', { targetSessionId: member.sessionId }, `nudge:${member.sessionId}`)
-                }, tr('nudge')),
-                h('button', {
-                  type: 'button',
-                  className: `hh-btn ${confirmId === member.sessionId ? 'hh-btn-danger' : 'hh-btn-ghost'}`,
-                  disabled: Boolean(busy),
-                  onClick: () => {
-                    if (confirmId === member.sessionId) void act('remove', { targetSessionId: member.sessionId }, `remove:${member.sessionId}`)
-                    else setConfirmId(member.sessionId)
-                  }
-                }, confirmId === member.sessionId ? tr('confirmRemove') : tr('remove'))
-              )
-            ))
-        ),
-        h('section', { className: 'hh-card' },
-          h('div', { className: 'hh-card-head' },
-            h('h2', { className: 'hh-card-title' }, `${tr('unregistered')} · ${tr('memberCount', unregistered.length)}`)
-          ),
-          unregistered.length === 0
-            ? h('div', { className: 'hh-empty' }, tr('noUnregistered'))
-            : unregistered.map((entry) => h('div', { className: 'hh-row', key: entry.sessionId },
-              h('div', { className: 'hh-main' },
-                h('div', { className: 'hh-name' },
-                  h('span', null, entry.title || shortId(entry.sessionId)),
-                  h('span', { className: 'hh-sid' }, shortId(entry.sessionId)),
-                  entry.running ? h('span', { className: 'hh-badge hh-badge-live' }, tr('live')) : null
+        activeView === 'handoff'
+          ? [
+              data?.room ? h('div', { key: 'room', className: 'hh-room' }, `${tr('room')}: `, h('code', null, data.room)) : null,
+              h('section', { key: 'auto', className: 'hh-card' },
+                h('div', { className: 'hh-auto-line' },
+                  h('div', null,
+                    h('h2', { className: 'hh-card-title' }, tr('autoTitle')),
+                    h('div', { className: 'hh-muted', style: { marginTop: 4 } }, tr('autoHint'))
+                  ),
+                  h('button', {
+                    type: 'button',
+                    role: 'switch',
+                    'aria-checked': autoOn,
+                    'aria-label': tr('autoTitle'),
+                    className: `hh-switch${autoOn ? ' hh-on' : ''}`,
+                    disabled: Boolean(busy),
+                    onClick: () => void act('auto', { enabled: !autoOn }, 'auto')
+                  })
                 )
               ),
-              h('div', { className: 'hh-row-actions' },
-                h('button', {
-                  type: 'button',
-                  className: 'hh-btn hh-btn-primary',
-                  disabled: Boolean(busy),
-                  onClick: () => void act('invite', { targetSessionId: entry.sessionId }, `invite:${entry.sessionId}`)
-                }, tr('invite'))
+              h('section', { key: 'members', className: 'hh-card' },
+                h('div', { className: 'hh-card-head' },
+                  h('h2', { className: 'hh-card-title' }, `${tr('members')} · ${tr('memberCount', members.length)}`),
+                  h('button', {
+                    type: 'button',
+                    className: 'hh-btn hh-btn-primary',
+                    disabled: Boolean(busy) || members.length === 0,
+                    onClick: () => void act('nudge', {}, 'nudge-all')
+                  }, tr('nudgeAll'))
+                ),
+                members.length === 0
+                  ? h('div', { className: 'hh-empty' }, tr('empty'))
+                  : members.map((member) => h('div', { className: 'hh-row', key: member.sessionId },
+                    h('div', { className: 'hh-main' },
+                      h('div', { className: 'hh-name' },
+                        h('span', null, member.name),
+                        h('span', { className: `hh-badge ${member.live ? 'hh-badge-live' : 'hh-badge-idle'}` },
+                          member.live ? tr('live') : tr('idle')),
+                        h('span', { className: 'hh-sid' }, shortId(member.sessionId))
+                      ),
+                      h('div', { className: 'hh-doc' },
+                        member.doc,
+                        member.meta?.exists
+                          ? ` · ${formatBytes(member.meta.bytes)} · ${tr('updated', formatTime(member.meta.mtimeMs))}`
+                          : ` · ${tr('missingDoc')}`
+                      ),
+                      h('div', { className: 'hh-path', title: member.absolute }, member.absolute)
+                    ),
+                    h('div', { className: 'hh-row-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'hh-btn',
+                        disabled: Boolean(busy),
+                        onClick: () => void act('nudge', { targetSessionId: member.sessionId }, `nudge:${member.sessionId}`)
+                      }, tr('nudge')),
+                      h('button', {
+                        type: 'button',
+                        className: `hh-btn ${confirmId === member.sessionId ? 'hh-btn-danger' : 'hh-btn-ghost'}`,
+                        disabled: Boolean(busy),
+                        onClick: () => {
+                          if (confirmId === member.sessionId) void act('remove', { targetSessionId: member.sessionId }, `remove:${member.sessionId}`)
+                          else setConfirmId(member.sessionId)
+                        }
+                      }, confirmId === member.sessionId ? tr('confirmRemove') : tr('remove'))
+                    )
+                  ))
+              ),
+              h('section', { key: 'unregistered', className: 'hh-card' },
+                h('div', { className: 'hh-card-head' },
+                  h('h2', { className: 'hh-card-title' }, `${tr('unregistered')} · ${tr('memberCount', unregistered.length)}`)
+                ),
+                unregistered.length === 0
+                  ? h('div', { className: 'hh-empty' }, tr('noUnregistered'))
+                  : unregistered.map((entry) => h('div', { className: 'hh-row', key: entry.sessionId },
+                    h('div', { className: 'hh-main' },
+                      h('div', { className: 'hh-name' },
+                        h('span', null, entry.title || shortId(entry.sessionId)),
+                        h('span', { className: 'hh-sid' }, shortId(entry.sessionId)),
+                        entry.running ? h('span', { className: 'hh-badge hh-badge-live' }, tr('live')) : null
+                      )
+                    ),
+                    h('div', { className: 'hh-row-actions' },
+                      h('button', {
+                        type: 'button',
+                        className: 'hh-btn hh-btn-primary',
+                        disabled: Boolean(busy),
+                        onClick: () => void act('invite', { targetSessionId: entry.sessionId }, `invite:${entry.sessionId}`)
+                      }, tr('invite'))
+                    )
+                  ))
+              ),
+              warnings.length > 0
+                ? h('div', { key: 'warnings', className: 'hh-warn' }, `${tr('warnings')}: ${warnings.slice(0, 3).join('; ')}`)
+                : null
+            ]
+          : [
+              h('section', { key: 'chat', className: 'hh-card' },
+                h('div', { className: 'hh-card-head' },
+                  h('h2', { className: 'hh-card-title' }, tr('chatTitle')),
+                  selectedChat ? h('span', { className: 'hh-muted' }, `#${selectedChat}`) : null
+                ),
+                !chatReady
+                  ? h('div', { className: 'hh-empty' }, tr('chatUnavailable'))
+                  : chatPending
+                    ? h('div', { className: 'hh-empty' }, tr('working'))
+                    : h('div', null,
+                        h('div', { className: 'hh-muted', style: { marginTop: 6 } }, tr('chatHint')),
+                        h('div', { className: 'hh-chat-list' },
+                          chatMessages.length === 0
+                            ? h('div', { className: 'hh-empty' }, tr('chatEmpty'))
+                            : chatMessages.map((message, index) => h('div', { className: 'hh-chat-msg', key: message.id || index },
+                                h('div', { className: 'hh-chat-meta' },
+                                  h('strong', null, message.from),
+                                  h('span', { className: 'hh-muted' }, ` · ${formatTime(message.ts)}`)
+                                ),
+                                h('div', { className: 'hh-chat-text' }, message.text)
+                              ))
+                        ),
+                        h('div', { className: 'hh-chat-compose' },
+                          h('textarea', {
+                            className: 'hh-chat-input',
+                            rows: 2,
+                            value: draft,
+                            placeholder: tr('chatPlaceholder'),
+                            onChange: (event) => setDraft(event.target.value),
+                            onKeyDown: (event) => {
+                              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && draft.trim() && !busy) {
+                                event.preventDefault()
+                                void act('chat_post', { channel: selectedChat, text: draft }, 'chat_post')
+                              }
+                            }
+                          }),
+                          h('button', {
+                            type: 'button',
+                            className: 'hh-btn hh-btn-primary',
+                            disabled: Boolean(busy) || !draft.trim() || !selectedChat,
+                            onClick: () => void act('chat_post', { channel: selectedChat, text: draft }, 'chat_post')
+                          }, tr('chatPost'))
+                        ),
+                        h('div', { className: 'hh-card-head', style: { marginTop: 16 } },
+                          h('h3', { className: 'hh-card-title' }, `${tr('chatTasks')} · ${chatTasks.length}`)
+                        ),
+                        chatTasks.length === 0
+                          ? h('div', { className: 'hh-empty' }, tr('chatNoTasks'))
+                          : chatTasks.map((task) => h('div', { className: 'hh-row', key: task.task },
+                              h('div', { className: 'hh-main' },
+                                h('div', { className: 'hh-name' },
+                                  h('span', null, task.task),
+                                  h('span', { className: 'hh-badge hh-badge-idle' }, task.status),
+                                  task.owner ? h('span', { className: 'hh-sid' }, task.owner) : null
+                                ),
+                                task.title ? h('div', { className: 'hh-doc' }, task.title) : null,
+                                task.note ? h('div', { className: 'hh-doc' }, task.note) : null,
+                                h('div', { className: 'hh-muted' }, `${formatTime(task.updatedAt)} · ${task.updatedBy || ''}`)
+                              )
+                            ))
+                      )
               )
-            ))
-        ),
-        warnings.length > 0
-          ? h('div', { className: 'hh-warn' }, `${tr('warnings')}: ${warnings.slice(0, 3).join('; ')}`)
-          : null
+            ]
       ))
     }
-
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
