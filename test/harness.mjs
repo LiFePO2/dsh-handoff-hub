@@ -1577,6 +1577,28 @@ await testAsync('panel exposes chat-bus rooms and lets the user post to the sele
   assert.equal(refused.status, 403)
 })
 
+test('chat-bus config falls back on invalid agent and defaultChannel values', () => {
+  const invalid = normalizeConfig({ chatBus: { agent: 'bad agent!', defaultChannel: 'bad channel!', enabled: true } })
+  assert.equal(invalid.chatBus.agent, 'dsh')
+  assert.equal(invalid.chatBus.defaultChannel, 'general')
+  const valid = normalizeConfig({ chatBus: { agent: 'codex-2', defaultChannel: 'z7-battery', enabled: true, directory: ' work/bus ' } })
+  assert.equal(valid.chatBus.agent, 'codex-2')
+  assert.equal(valid.chatBus.defaultChannel, 'z7-battery')
+  assert.equal(valid.chatBus.directory, 'work/bus')
+})
+
+await testAsync('disabling chatBus skips chat tools and hides the panel chat snapshot', async () => {
+  const off = createFakeCtx({})
+  const config = normalizeConfig({ directory: 'work/handoff-off', chatBus: { enabled: false } })
+  apply(off.ctx, config)
+  assert.equal(off.registered.size, 8, 'only the 8 handoff tools are registered')
+  assert.ok([...off.registered.keys()].every((name) => name.startsWith('handoff_')))
+  const state = await buildPanelState(off.ctx, config, { status: () => ({ enabled: false }) })
+  assert.equal(state.ok, true)
+  assert.equal(state.chatBus.available, false)
+  assert.equal(state.chatBus.error, 'chat_bus_unavailable')
+})
+
 // ---------------------------------------------------------------------------------------------------------------------
 // Summary
 // ---------------------------------------------------------------------------------------------------------------------

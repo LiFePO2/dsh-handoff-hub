@@ -79,7 +79,7 @@ you already use.
   stale; short bursts are merged into one reminder, with cooldown, daily cap,
   silence, automatic retry and persisted health state.
 
-- **chat-bus rooms and progress board (merged in 1.4.0)** — the shared DSH ↔ Codex
+- **chat-bus rooms and progress board (merged in 2.0.0)** — the shared DSH ↔ Codex
   chat rooms and progress board now live inside Handoff Hub. Native tools `chat_post` /
   `chat_read` / `chat_wait` / `chat_members` / `chat_channels` / `progress_update` /
   `progress_list` / `progress_get` read and append the same `chat.jsonl`, `progress.jsonl`,
@@ -370,7 +370,7 @@ profile configuration workflow):
       pollSeconds: 10           # 1..120
       mergeSeconds: 60          # 0..600; merge bursts
       catchUp: true             # replay downtime changes after restart
-    chatBus:                    # chat-bus rooms/progress board (merged in 1.4.0)
+    chatBus:                    # chat-bus rooms/progress board (merged in 2.0.0)
       enabled: true
       directory: 'work/chat-bus'  # relative to caller cwd, or absolute for cross-workspace sharing
       agent: 'dsh'             # from identity stamped on native chat_post/progress_update
@@ -569,9 +569,10 @@ It covers registration, roster validation, tampered entries, duplicate names,
 path traversal, target auditing, failure isolation, references, leave, unload,
 reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
 named rooms (`groups`), cross-room nudges, chat-bus room read/write/isolation,
-the progress board and `PROGRESS.md`, declared+observed channel merge, and the
-management panel routes including `chat_post`: **79 integration cases** plus the
-static manifest checks. CI runs both files on Node 22 and 24.
+the progress board and `PROGRESS.md`, declared+observed channel merge, panel
+state and the management panel routes including `chat_post`, invalid chatBus
+configuration fallbacks and the disabled-chatBus shape: **81 integration cases**
+plus the static manifest checks. CI runs both files on Node 22 and 24.
 
 ## License
 

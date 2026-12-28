@@ -56,7 +56,7 @@
   （或缺失）的会话；短时间多批变更合并成一条提醒；带冷却、日上限、连续静默、
   自动重试与状态持久化。
 
-- **chat-bus 群聊与进度板（1.4.0 合并）**：DSH 与 Codex 共用的聊天室和进度板并入本插件。
+- **chat-bus 群聊与进度板（2.0.0 合并）**：DSH 与 Codex 共用的聊天室和进度板并入本插件。
   原生工具 `chat_post` / `chat_read` / `chat_wait` / `chat_members` / `chat_channels` /
   `progress_update` / `progress_list` / `progress_get` 直接读写 `chatBus.directory` 下的
   `chat.jsonl` / `progress.jsonl` / `channels.json` / `members.json`（与 `chat-bus.mjs` MCP
@@ -310,7 +310,7 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
       pollSeconds: 10           # 1..120
       mergeSeconds: 60          # 0..600，合并短时间多批变更
       catchUp: true             # 重启后补发停机期间的变更
-    chatBus:                    # chat-bus 群聊/进度板（1.4.0 合并）
+    chatBus:                    # chat-bus 群聊/进度板（2.0.0 合并）
       enabled: true
       directory: 'work/chat-bus'  # 相对调用方 cwd，或绝对路径（跨工作区共享时写绝对路径）
       agent: 'dsh'             # 原生 chat_post/progress_update 的 from 身份
@@ -478,8 +478,8 @@ node test/harness.mjs
 离线测试使用 mock Cordis 上下文与真实临时目录，覆盖注册、名单校验、篡改条目、
 重名、路径穿越、目标审计、失败隔离、参考文档、退出、卸载、合并、状态/重试、
 派单、purge、定向自动提醒、多会话室 groups、跨室 nudge、chat-bus 读写/频道隔离、
-进度板与 `PROGRESS.md`、声明+实际频道合并、面板路由与面板 chat_post；**79 个集成
-用例** + 静态清单检查。CI 在 Node 22/24 运行这两个文件。
+进度板与 `PROGRESS.md`、声明+实际频道合并、面板路由与面板 chat_post、chatBus 非法
+配置回退、禁用 chatBus 时的形状；**81 个集成用例** + 静态清单检查。CI 在 Node 22/24 运行这两个文件。
 
 ## 许可
 

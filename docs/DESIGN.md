@@ -114,7 +114,7 @@ incident in which a cross-room target was told “not registered yet” and re-j
 the caller's room, silently merging two rooms. Broadcasts still cover only the
 caller's room, and all targets keep the same-workspace audit.
 
-## Chat-bus rooms (merged in 1.4.0)
+## Chat-bus rooms (merged in 2.0.0)
 
 The standalone `chat-bus.mjs` MCP server remains for Codex (and any MCP client),
 but its data layer is now also a built-in module (`lib/chatbus.js`) and eight
@@ -300,8 +300,8 @@ limits, roster tampering, target auditing, failure isolation, references, leave,
 reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
 named groups and room binding, cross-room nudge prompts, chat-bus room read/write
 and isolation, the progress board and `PROGRESS.md`, declared+observed channel
-merging, the panel routes, per-group panel scoping and the panel `chat_post`
-route (79 cases). `test/manifest.mjs` checks package metadata,
+merging, the panel routes, per-group panel scoping, the panel `chat_post` route,
+invalid chatBus configuration fallbacks and the disabled-chatBus shape (81 cases). `test/manifest.mjs` checks package metadata,
 patch wiring, locale metadata, icon, browser client registration, and the
 no-external-import rule.
 

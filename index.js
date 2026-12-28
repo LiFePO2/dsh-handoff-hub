@@ -552,7 +552,7 @@ export function apply(ctx, rawConfig) {
         }
       }
     }
-  }, 'handoff-hub: register handoff_board, handoff_join, handoff_nudge and handoff_leave')
+  }, 'handoff-hub: register handoff and chat-bus tools')
 
   // Opt-in polling watcher. Disabled config registers no timers at all.
   ctx.effect(() => () => autoRemind.stop(), 'handoff-hub: auto-remind controller')

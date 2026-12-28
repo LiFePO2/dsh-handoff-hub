@@ -98,7 +98,7 @@ await check('browser client registers the package id and both panel slots', asyn
   assert.ok(!/^\\s*import\\s/m.test(source), 'client.js must stay a plain loader factory')
 })
 
-await check('README documents the four tools and the room layout', async () => {
+await check('README documents the core tools and the room layout', async () => {
   const readme = await readFile(join(root, 'README.md'), 'utf8')
   for (const name of ['handoff_board', 'handoff_join', 'handoff_nudge', 'handoff_leave']) assert.ok(readme.includes(name), name)
   assert.ok(readme.includes('.handoff-hub'))

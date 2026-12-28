@@ -1,6 +1,11 @@
 # Changelog
 
-## 1.4.0 — 2026-12-28
+## 2.0.0 — 2026-12-29
+
+**Major release.** Handoff Hub 2.0 is the big release of the handoff room: the
+standalone chat-bus rooms, chat tools and progress board are now part of Handoff
+Hub itself, exposed through one plugin, one tool surface (16 tools) and one
+management panel alongside the existing handoff groups.
 
 - **chat-bus merged into Handoff Hub**: the standalone `chat-bus` MCP server's
   data layer is now a built-in module (`lib/chatbus.js`) reading and writing the
@@ -26,10 +31,15 @@
   untouched for MCP clients (Codex keeps using `chat-bus/...` tool names); a DSH
   profile switches to the native tools by configuring `handoff-hub.chatBus` and
   removing its `mcp-chat-bus` row.
-- Test suite grows to 79 integration cases: 16 registered tools, chat-bus room
+- **Configuration hardening**: `chatBus.agent` and `chatBus.defaultChannel` are
+  validated against their identifier grammars (invalid values fall back to `dsh`
+  / `general`); `chatBus.enabled: false` registers only the 8 handoff tools and
+  makes the panel chat card read as unavailable.
+- Test suite grows to 81 integration cases: 16 registered tools, chat-bus room
   read/write/isolation, progress board updates and `PROGRESS.md` rendering,
   declared+observed channel merge in the snapshot, panel state with Z7-like
-  channels and panel posting (including the missing-header refusal).
+  channels and panel posting (including the missing-header refusal), invalid
+  chatBus config fallbacks, and the disabled-chatBus shape.
 
 ## 1.3.0 — 2026-12-28
 
