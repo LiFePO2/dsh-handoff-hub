@@ -16,8 +16,8 @@
         "zh": "交接中枢"
       },
       "description": {
-        "en": "Simultaneous handoff-document sync for independent DSH sessions: multiple named rooms (groups), targeted reminders, cross-room nudges, Router-to-Worker task dispatch, stale-queue purge, and a session-group panel.",
-        "zh": "同一工作区多个独立 DSH 会话的交接文档互读提醒：多会话室（groups）、定向目录变更提醒、跨室提醒、Router→Worker 派单、失效任务清理、对话组管理面板。"
+        "en": "Simultaneous handoff-document sync for independent DSH sessions: multiple named rooms (groups), merged chat-bus rooms and progress board, targeted reminders, cross-room nudges, Router-to-Worker task dispatch, stale-queue purge, and a unified session-group panel.",
+        "zh": "同一工作区多个独立 DSH 会话的交接文档互读提醒：多会话室（groups）、并入的 chat-bus 群聊频道与进度板（含 Z7 房间）、定向目录变更提醒、跨室提醒、Router→Worker 派单、失效任务清理、统一对话组面板。"
       },
       "author": "LiFePO2",
       "homepage": "https://github.com/LiFePO2/dsh-handoff-hub",
@@ -25,6 +25,15 @@
         "url": "https://github.com/LiFePO2/dsh-handoff-hub"
       },
       "versions": [
+        {
+          "version": "1.4.0",
+          "publishTimestamp": 1798474372,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/LiFePO2/dsh-handoff-hub",
+            "commit": "78135bcae689937a9aac9b4df09fe7d6329bfa4d"
+          }
+        },
         {
           "version": "1.3.0",
           "publishTimestamp": 1798453324,
