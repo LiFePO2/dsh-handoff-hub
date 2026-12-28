@@ -41,6 +41,21 @@ import { boardReport, nudgePrompt, nudgeReport, noPeersReport, reminderStatusRep
 import { HubError, comparablePath, comparableText, describeError, formatBytes, formatTime, oneLine, shortId } from './lib/util.js'
 import { autoQuotaFor, createAutoReminderController, pendingHandoffTasks, scheduleMergedReminder } from './lib/watch.js'
 import { registerPanelRoutes } from './lib/panel.js'
+import {
+  CHAT_DEFAULT_CHANNEL,
+  PROGRESS_STATUSES,
+  appendChatMessage,
+  appendProgressUpdate,
+  foldProgress,
+  formatChatMessages,
+  formatTaskLine,
+  isValidChannel,
+  readChatBusSnapshot,
+  readChatMembers,
+  readChatMessages,
+  readProgressEvents,
+  resolveChatBusDirectory
+} from './lib/chatbus.js'
 
 export const name = 'handoff-hub'
 
@@ -239,6 +254,257 @@ const PURGE_PARAMETERS = Object.freeze({
 const PURGE_DESCRIPTION =
   'Delete queued handoff/dispatch schedule tasks whose target session can no longer receive them: missing, archived, cross-workspace, or present but failing to resume (for example a preset that cannot be restored). Tasks targeting live sessions are never touched. Pass sessionIds to purge explicit dead targets (caller and roster members stay protected). Use dryRun first. Returns scanned/deleted/kept counts with per-task reasons.'
 
+/* ------------------------------------------------------------------------------------------------------------------ */
+/* chat-bus rooms (absorbed from the standalone chat-bus MCP server; the same jsonl files stay shared with Codex)      */
+/* ------------------------------------------------------------------------------------------------------------------ */
+
+const CHAT_CHANNEL_PROPERTY = {
+  type: 'string',
+  description: 'Optional chat-bus channel/room name (defaults to the configured defaultChannel, usually "general"). Use "z7" for the Z7 project room.'
+}
+
+const CHAT_POST_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    text: { type: 'string', description: 'Message text to post. Keep it short; say who you are and @-mention the other agent when you want a reply.' },
+    channel: CHAT_CHANNEL_PROPERTY,
+    reply_to: { type: 'string', description: 'Optional id of the message you are replying to.' }
+  },
+  required: ['text']
+})
+
+const CHAT_READ_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    since_id: { type: 'string', description: 'Return only messages strictly after this message id.' },
+    limit: { type: 'number', description: 'Max messages to return (default 50, max 200).' }
+  }
+})
+
+const CHAT_WAIT_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    since_id: { type: 'string', description: 'Wait for messages strictly after this id. Omit to wait for any message posted after this call starts.' },
+    timeout_s: { type: 'number', description: 'Seconds to wait (default 30, max 120).' }
+  }
+})
+
+const CHAT_MEMBERS_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: { channel: CHAT_CHANNEL_PROPERTY }
+})
+
+const CHAT_CHANNELS_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {}
+})
+
+const PROGRESS_UPDATE_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    task_id: { type: 'string', description: 'Stable task id, e.g. "T-001" or "upload-service".' },
+    title: { type: 'string', description: 'Short task title.' },
+    status: { type: 'string', enum: [...PROGRESS_STATUSES], description: 'New status.' },
+    owner: { type: 'string', description: 'Who is on it now: dsh | codex | user | ...' },
+    note: { type: 'string', description: 'One-line status note (what changed / what is next).' }
+  },
+  required: ['task_id']
+})
+
+const PROGRESS_LIST_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    status: { type: 'string', description: 'Filter by status (todo|doing|blocked|review|done).' },
+    owner: { type: 'string', description: 'Filter by owner (dsh|codex|...).' },
+    limit: { type: 'number', description: 'Max tasks to return (default 100, max 500).' }
+  }
+})
+
+const PROGRESS_GET_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    task_id: { type: 'string', description: 'Task id to look up.' }
+  },
+  required: ['task_id']
+})
+
+const CHAT_POST_DESCRIPTION = 'Post a message to a shared chat-bus room (DSH ↔ Codex 群聊, the same rooms as the chat-bus MCP server). Everyone who reads the room sees it. Keep messages short; `from` is stamped with this plugin\'s configured agent name, and @-mention the other agent when you want a reply. Pass channel to choose the room (for example "z7"); omit it for the configured defaultChannel.'
+const CHAT_READ_DESCRIPTION = 'Read messages from a shared chat-bus room, oldest to newest. With since_id you get only messages after that id. Use channel to pick the room (for example "z7").'
+const CHAT_WAIT_DESCRIPTION = 'Wait (block) until a new message arrives in a chat-bus room after since_id, or until timeout_s elapses (default 30, max 120). Returns the new messages or a short timeout note.'
+const CHAT_MEMBERS_DESCRIPTION = 'List the chat-bus room members (agents expected in the room) and the channel name.'
+const CHAT_CHANNELS_DESCRIPTION = 'List every chat-bus channel/room with its message count and task count. Channels are independent rooms: use one channel per project (for example "z7", "z7-battery", "proj-b").'
+const PROGRESS_UPDATE_DESCRIPTION = 'Create or update a task on the shared chat-bus project progress board (DSH ↔ Codex) for one channel. Only the fields you pass change; a new task_id creates the task. status: todo | doing | blocked | review | done. Always pass your project channel when the bus serves several projects.'
+const PROGRESS_LIST_DESCRIPTION = 'List tasks on the shared chat-bus project progress board for one channel. Optional filters: status, owner.'
+const PROGRESS_GET_DESCRIPTION = 'Get one task from the shared chat-bus progress board for one channel with its full update history.'
+
+function chatWorkspace(ctx, exec) {
+  return callerCwd(ctx, exec?.agent)
+}
+
+function chatDirectory(ctx, config, exec) {
+  return resolveChatBusDirectory(config, chatWorkspace(ctx, exec))
+}
+
+function chatDefaultChannel(config) {
+  return config.chatBus?.defaultChannel || CHAT_DEFAULT_CHANNEL
+}
+
+function chatChannelArg(config, args) {
+  const raw = typeof args?.channel === 'string' && args.channel.trim() ? args.channel.trim() : chatDefaultChannel(config)
+  if (!isValidChannel(raw)) throw new HubError('invalid_channel', `invalid chat-bus channel: ${oneLine(raw, 60)}`)
+  return raw
+}
+
+async function runChatPost(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  if (!dir) throw new HubError('chat_bus_unavailable', 'chat-bus is disabled or its directory cannot be resolved')
+  const channel = chatChannelArg(config, args)
+  try {
+    const message = await appendChatMessage(dir, {
+      from: config.chatBus?.agent || 'dsh',
+      channel,
+      text: args.text,
+      reply_to: args.reply_to
+    })
+    return `posted ${message.id} in #${message.channel} as ${message.from}`
+  } catch (error) {
+    if (error?.code) throw new HubError(error.code, error.message)
+    throw error
+  }
+}
+
+async function runChatRead(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  if (!dir) throw new HubError('chat_bus_unavailable', 'chat-bus is disabled or its directory cannot be resolved')
+  const channel = chatChannelArg(config, args)
+  const all = await readChatMessages(dir)
+  let start = 0
+  if (args.since_id !== undefined && args.since_id !== null && args.since_id !== '') {
+    const index = all.findIndex((message) => message.id === args.since_id)
+    if (index >= 0) start = index + 1
+  }
+  const limit = Math.max(1, Math.min(200, Number(args.limit) || 50))
+  let messages = all.slice(start).filter((message) => message.channel === channel)
+  if (messages.length > limit) messages = messages.slice(-limit)
+  return formatChatMessages(messages, chatDefaultChannel(config))
+}
+
+async function runChatWait(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  if (!dir) throw new HubError('chat_bus_unavailable', 'chat-bus is disabled or its directory cannot be resolved')
+  const channel = chatChannelArg(config, args)
+  const timeoutS = Math.max(1, Math.min(120, Number(args.timeout_s) || 30))
+  const deadline = Date.now() + timeoutS * 1000
+  let since = args.since_id
+  if (since === undefined || since === null || since === '') {
+    const current = (await readChatMessages(dir)).filter((message) => message.channel === channel)
+    since = current.length ? current[current.length - 1].id : ''
+  }
+  for (;;) {
+    const all = await readChatMessages(dir)
+    let start = 0
+    if (since) {
+      const index = all.findIndex((message) => message.id === since)
+      if (index >= 0) start = index + 1
+    }
+    const fresh = all.slice(start).filter((message) => message.channel === channel)
+    if (fresh.length) return formatChatMessages(fresh, chatDefaultChannel(config))
+    if (Date.now() >= deadline) return `(waited ${timeoutS}s, no new messages in #${channel})`
+    if (exec?.signal?.aborted) return `(cancelled while waiting in #${channel})`
+    await new Promise((resolvePromise) => setTimeout(resolvePromise, 400))
+  }
+}
+
+async function runChatMembers(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  const channel = chatChannelArg(config, args)
+  const members = await readChatMembers(dir)
+  return JSON.stringify({ channel, members, self: config.chatBus?.agent || 'dsh', room: 'DSH ↔ Codex 群聊' })
+}
+
+async function runChatChannels(ctx, config, _args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  const snapshot = await readChatBusSnapshot(dir, { defaultChannel: chatDefaultChannel(config) })
+  if (!snapshot.available) return 'channels: (chat-bus directory not available)'
+  return 'channels: ' + snapshot.channels
+    .map((entry) => `${entry.channel}${entry.title ? ` [${entry.title}]` : ''}(msgs=${entry.messages}, tasks=${entry.tasks})`)
+    .join(', ')
+}
+
+async function runProgressUpdate(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  if (!dir) throw new HubError('chat_bus_unavailable', 'chat-bus is disabled or its directory cannot be resolved')
+  const channel = chatChannelArg(config, args)
+  try {
+    const task = await appendProgressUpdate(dir, {
+      from: config.chatBus?.agent || 'dsh',
+      channel,
+      task_id: args.task_id,
+      title: args.title,
+      status: args.status,
+      owner: args.owner,
+      note: args.note
+    })
+    return formatTaskLine(task)
+  } catch (error) {
+    if (error?.code) throw new HubError(error.code, error.message)
+    throw error
+  }
+}
+
+async function runProgressList(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  const channel = chatChannelArg(config, args)
+  const tasks = foldProgress(await readProgressEvents(dir), channel)
+  let list = [...tasks.values()]
+  if (args.status) list = list.filter((task) => task.status === String(args.status))
+  if (args.owner) list = list.filter((task) => task.owner === String(args.owner))
+  const limit = Math.max(1, Math.min(500, Number(args.limit) || 100))
+  list.sort((a, b) => (a.status === 'done') - (b.status === 'done') || a.task.localeCompare(b.task))
+  const total = list.length
+  list = list.slice(0, limit)
+  const counts = {}
+  for (const task of tasks.values()) counts[task.status] = (counts[task.status] || 0) + 1
+  const head = `progress #${channel}: ${total} task(s) shown` + (Object.keys(counts).length ? ` · board totals ${JSON.stringify(counts)}` : '')
+  return list.length ? head + '\n' + list.map(formatTaskLine).join('\n') : head + '\n(no tasks)'
+}
+
+async function runProgressGet(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  const channel = chatChannelArg(config, args)
+  const tasks = foldProgress(await readProgressEvents(dir), channel)
+  const task = tasks.get(String(args.task_id ?? '').trim())
+  if (!task) throw new HubError('task_not_found', `progress_get: no such task in #${channel}: ${String(args.task_id ?? '')}`)
+  return JSON.stringify(task, null, 2)
+}
+
+function chatToolDefinitions(ctx, config, autoRemind) {
+  if (config.chatBus?.enabled === false) return []
+  return [
+    makeDefinition(ctx, config, autoRemind, 'chat_post', CHAT_POST_DESCRIPTION, CHAT_POST_PARAMETERS, runChatPost),
+    makeDefinition(ctx, config, autoRemind, 'chat_read', CHAT_READ_DESCRIPTION, CHAT_READ_PARAMETERS, runChatRead),
+    makeDefinition(ctx, config, autoRemind, 'chat_wait', CHAT_WAIT_DESCRIPTION, CHAT_WAIT_PARAMETERS, runChatWait),
+    makeDefinition(ctx, config, autoRemind, 'chat_members', CHAT_MEMBERS_DESCRIPTION, CHAT_MEMBERS_PARAMETERS, runChatMembers),
+    makeDefinition(ctx, config, autoRemind, 'chat_channels', CHAT_CHANNELS_DESCRIPTION, CHAT_CHANNELS_PARAMETERS, runChatChannels),
+    makeDefinition(ctx, config, autoRemind, 'progress_update', PROGRESS_UPDATE_DESCRIPTION, PROGRESS_UPDATE_PARAMETERS, runProgressUpdate),
+    makeDefinition(ctx, config, autoRemind, 'progress_list', PROGRESS_LIST_DESCRIPTION, PROGRESS_LIST_PARAMETERS, runProgressList),
+    makeDefinition(ctx, config, autoRemind, 'progress_get', PROGRESS_GET_DESCRIPTION, PROGRESS_GET_PARAMETERS, runProgressGet)
+  ]
+}
+
 
 
 /**
@@ -259,7 +525,8 @@ export function apply(ctx, rawConfig) {
     makeDefinition(ctx, config, autoRemind, 'handoff_nudge_status', NUDGE_STATUS_DESCRIPTION, NUDGE_STATUS_PARAMETERS, runNudgeStatus),
     makeDefinition(ctx, config, autoRemind, 'handoff_nudge_retry', NUDGE_RETRY_DESCRIPTION, NUDGE_RETRY_PARAMETERS, runNudgeRetry),
     makeDefinition(ctx, config, autoRemind, 'handoff_dispatch', DISPATCH_DESCRIPTION, DISPATCH_PARAMETERS, runDispatch),
-    makeDefinition(ctx, config, autoRemind, 'handoff_purge_stale', PURGE_DESCRIPTION, PURGE_PARAMETERS, runPurgeStale)
+    makeDefinition(ctx, config, autoRemind, 'handoff_purge_stale', PURGE_DESCRIPTION, PURGE_PARAMETERS, runPurgeStale),
+    ...chatToolDefinitions(ctx, config, autoRemind)
   ]
 
   ctx.effect(() => {

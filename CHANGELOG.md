@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.4.0 — 2026-12-28
+
+- **chat-bus merged into Handoff Hub**: the standalone `chat-bus` MCP server's
+  data layer is now a built-in module (`lib/chatbus.js`) reading and writing the
+  same `chat.jsonl`, `progress.jsonl`, `channels.json`, `members.json` and
+  `PROGRESS.md` files under `chatBus.directory`, so DSH and Codex keep sharing
+  one room and one progress board.
+- **Native chat and progress tools (8)**: `chat_post`, `chat_read`, `chat_wait`,
+  `chat_members`, `chat_channels`, `progress_update`, `progress_list` and
+  `progress_get` are registered by the plugin itself (16 tools in total). Input
+  bounds, channel-name validation, per-channel progress fold and the
+  non-default-channel suffix match the MCP server's text output. `chatBus.enabled`
+  (default true), `chatBus.directory` (default `work/chat-bus`, relative to the
+  calling workspace or absolute), `chatBus.agent` (default `dsh`, stamped as
+  `from`) and `chatBus.defaultChannel` (default `general`) configure them.
+- **Unified panel**: the management page now shows chat-bus channels next to the
+  handoff groups — channel list with message/task counts, the selected channel's
+  latest 50 messages, its progress tasks — and lets the human user post to the
+  selected channel (attributed to `from: "user"`, behind the existing
+  loopback + `x-handoff-hub: 1` write guard). The state route accepts
+  `?channel=<id>` and returns a bounded `chatBus` snapshot in addition to the
+  handoff group state.
+- The MCP server `chat-bus.mjs` and Codex's `~/.codex/config.toml` entry are left
+  untouched for MCP clients (Codex keeps using `chat-bus/...` tool names); a DSH
+  profile switches to the native tools by configuring `handoff-hub.chatBus` and
+  removing its `mcp-chat-bus` row.
+- Test suite grows to 79 integration cases: 16 registered tools, chat-bus room
+  read/write/isolation, progress board updates and `PROGRESS.md` rendering,
+  declared+observed channel merge in the snapshot, panel state with Z7-like
+  channels and panel posting (including the missing-header refusal).
+
 ## 1.3.0 — 2026-12-28
 
 - **Named rooms (`groups`)**: a profile can define isolated handoff rooms as

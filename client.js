@@ -60,7 +60,17 @@ window.__ModuleLoader__.load({
       session: '会话',
       working: '处理中…',
       close: '关闭',
-      loadErrorHint: '确认插件已启用，或刷新页面后重试。'
+      loadErrorHint: '确认插件已启用，或刷新页面后重试。',
+      chatTitle: '群聊频道（chat-bus）',
+      chatChannel: '频道',
+      chatEmpty: '这个频道还没有消息。',
+      chatNoTasks: '这个频道还没有进度任务。',
+      chatPost: '发送',
+      chatPlaceholder: '以 user 身份在当前频道发言…（Ctrl+Enter 发送）',
+      chatSent: '已发送',
+      chatTasks: '进度板',
+      chatUnavailable: '未找到 chat-bus 数据目录（可在配置 chatBus.directory 指定）。',
+      chatHint: '与 DSH / Codex 共享的群聊房间；交接组与聊天频道都在这个面板里。'
     }
 
     const DICT_EN = {
@@ -101,7 +111,17 @@ window.__ModuleLoader__.load({
       session: 'Session',
       working: 'Working…',
       close: 'Close',
-      loadErrorHint: 'Check that the plugin is enabled, then refresh the page and retry.'
+      loadErrorHint: 'Check that the plugin is enabled, then refresh the page and retry.',
+      chatTitle: 'Chat channels (chat-bus)',
+      chatChannel: 'Channel',
+      chatEmpty: 'No messages in this channel yet.',
+      chatNoTasks: 'No progress tasks in this channel yet.',
+      chatPost: 'Send',
+      chatPlaceholder: 'Post as user to the selected channel… (Ctrl+Enter to send)',
+      chatSent: 'Sent',
+      chatTasks: 'Progress board',
+      chatUnavailable: 'chat-bus data directory not found (set chatBus.directory in the config).',
+      chatHint: 'Shared chat rooms for DSH / Codex; handoff groups and chat channels live in this panel.'
     }
 
     const CSS = `
@@ -173,6 +193,14 @@ window.__ModuleLoader__.load({
       .hh-error { margin-top: 16px; padding: 18px; border: 1px solid var(--dsw-alias-state-error-primary);
         border-radius: 12px; color: var(--dsw-alias-state-error-primary); font-size: 13px; }
       .hh-error p { margin: 4px 0 12px; color: var(--dsw-alias-label-secondary); }
+      .hh-chat-list { margin-top: 12px; max-height: 360px; overflow-y: auto; border-top: 1px solid var(--dsw-alias-border-l1); }
+      .hh-chat-msg { padding: 10px 0; border-bottom: 1px solid var(--dsw-alias-border-l1); }
+      .hh-chat-meta { display: flex; gap: 6px; align-items: baseline; font-size: 12px; }
+      .hh-chat-text { margin-top: 4px; white-space: pre-wrap; word-break: break-word; font-size: 13px; line-height: 1.45; }
+      .hh-chat-compose { display: flex; gap: 8px; margin-top: 12px; align-items: flex-end; }
+      .hh-chat-input { flex: 1 1 auto; min-height: 44px; max-height: 140px; resize: vertical; padding: 8px 10px;
+        border-radius: 8px; border: 1px solid var(--dsw-alias-border-l2); background: transparent; color: inherit;
+        font: inherit; font-size: 13px; box-sizing: border-box; }
       .hh-page { font-size: var(--dsh-content-font-size, 14px); overscroll-behavior: contain; }
       .hh-mobile-entry { display: none; }
       .hh-mobile-chip { appearance: none; cursor: pointer; min-height: 44px; padding: 0 14px;
@@ -201,6 +229,8 @@ window.__ModuleLoader__.load({
         .hh-switch { width: 52px; height: 44px; border-radius: 22px; }
         .hh-switch::after { width: 36px; height: 36px; top: 4px; left: 4px; }
         .hh-switch.hh-on::after { transform: translateX(8px); }
+        .hh-chat-compose { flex-direction: column; align-items: stretch; }
+        .hh-chat-input { width: 100%; }
         .hh-name { font-size: 14px; }
         .hh-path { white-space: normal; overflow: visible; word-break: break-all; }
         .hh-room code { word-break: break-all; }
@@ -273,8 +303,11 @@ window.__ModuleLoader__.load({
       )
     }
 
-    async function readState(group) {
-      const query = group ? `?group=${encodeURIComponent(group)}` : ''
+    async function readState(group, channel) {
+      const params = new URLSearchParams()
+      if (group) params.set('group', group)
+      if (channel) params.set('channel', channel)
+      const query = params.toString() ? `?${params.toString()}` : ''
       const response = await fetch(`${API}/state${query}`, { headers: { accept: 'application/json' } })
       const data = await response.json().catch(() => ({}))
       if (!response.ok || data?.ok !== true) {
@@ -410,6 +443,8 @@ window.__ModuleLoader__.load({
       const localeActive = locale && typeof locale === 'object' ? locale.active : 'zh'
       const [state, setState] = useState({ status: 'loading', data: null, error: null })
       const [group, setGroup] = useState('')
+      const [channel, setChannel] = useState('')
+      const [draft, setDraft] = useState('')
       const [busy, setBusy] = useState('')
       const [notice, setNotice] = useState(null)
       const [confirmId, setConfirmId] = useState(null)
@@ -418,12 +453,12 @@ window.__ModuleLoader__.load({
       const load = useCallback(async (quiet) => {
         if (!quiet) setState((current) => ({ ...current, status: current.data ? current.status : 'loading' }))
         try {
-          const data = await readState(group)
+          const data = await readState(group, channel)
           if (alive.current) setState({ status: 'ready', data, error: null })
         } catch (error) {
           if (alive.current) setState((current) => ({ status: 'error', data: current.data, error: error.message || String(error) }))
         }
-      }, [group])
+      }, [group, channel])
 
       useEffect(() => {
         alive.current = true
@@ -465,6 +500,9 @@ window.__ModuleLoader__.load({
             setNotice({ kind: 'ok', text: tr('invited') })
           } else if (name === 'auto') {
             setNotice({ kind: 'ok', text: tr('autoChanged', result.autoRemind?.enabled ? tr('on') : tr('off')) })
+          } else if (name === 'chat_post') {
+            setNotice({ kind: 'ok', text: tr('chatSent') })
+            setDraft('')
           }
           await load(true)
         } catch (error) {
@@ -478,6 +516,11 @@ window.__ModuleLoader__.load({
       const groups = Array.isArray(data?.groups) ? data.groups : []
       const unregistered = data?.unregistered || []
       const warnings = data?.warnings || []
+      const chat = data?.chatBus
+      const chatReady = chat?.available === true
+      const chatChannels = Array.isArray(chat?.channels) ? chat.channels : []
+      const chatMessages = Array.isArray(chat?.messages) ? chat.messages : []
+      const chatTasks = Array.isArray(chat?.tasks) ? chat.tasks : []
 
       if (state.status === 'loading' && !data) {
         return h('div', { className: 'hh-page' }, h('style', null, CSS), h('div', { className: 'hh-inner' },
@@ -521,6 +564,76 @@ window.__ModuleLoader__.load({
               }, groups.map((entry) => h('option', { key: entry.id, value: entry.id }, entry.title ? `${entry.title} (${entry.id})` : entry.id))))
             : null,
           `${tr('room')}: `, h('code', null, data.room)) : null,
+        h('section', { className: 'hh-card' },
+          h('div', { className: 'hh-card-head' },
+            h('h2', { className: 'hh-card-title' }, tr('chatTitle')),
+            chatReady && chatChannels.length > 0
+              ? h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px', fontSize: '12px' } },
+                  h('span', null, `${tr('chatChannel')}:`),
+                  h('select', {
+                    value: chat.selected || chatChannels[0]?.channel || '',
+                    onChange: (event) => setChannel(event.target.value),
+                    style: { minHeight: '28px', borderRadius: '6px', border: '1px solid var(--dsw-alias-border-l2)', background: 'transparent', color: 'inherit' }
+                  }, chatChannels.map((entry) => h('option', { key: entry.channel, value: entry.channel },
+                    `${entry.title ? `${entry.title} (${entry.channel})` : entry.channel} · ${entry.messages} msg / ${entry.tasks} task`)))
+                )
+              : null
+          ),
+          !chatReady
+            ? h('div', { className: 'hh-empty' }, tr('chatUnavailable'))
+            : h('div', null,
+                h('div', { className: 'hh-muted', style: { marginTop: 6 } }, tr('chatHint')),
+                h('div', { className: 'hh-chat-list' },
+                  chatMessages.length === 0
+                    ? h('div', { className: 'hh-empty' }, tr('chatEmpty'))
+                    : chatMessages.map((message, index) => h('div', { className: 'hh-chat-msg', key: message.id || index },
+                        h('div', { className: 'hh-chat-meta' },
+                          h('strong', null, message.from),
+                          h('span', { className: 'hh-muted' }, ` · ${formatTime(message.ts)}`)
+                        ),
+                        h('div', { className: 'hh-chat-text' }, message.text)
+                      ))
+                ),
+                h('div', { className: 'hh-chat-compose' },
+                  h('textarea', {
+                    className: 'hh-chat-input',
+                    rows: 2,
+                    value: draft,
+                    placeholder: tr('chatPlaceholder'),
+                    onChange: (event) => setDraft(event.target.value),
+                    onKeyDown: (event) => {
+                      if ((event.ctrlKey || event.metaKey) && event.key === 'Enter' && draft.trim() && !busy) {
+                        event.preventDefault()
+                        void act('chat_post', { channel: chat.selected, text: draft }, 'chat_post')
+                      }
+                    }
+                  }),
+                  h('button', {
+                    type: 'button',
+                    className: 'hh-btn hh-btn-primary',
+                    disabled: Boolean(busy) || !draft.trim() || !chat.selected,
+                    onClick: () => void act('chat_post', { channel: chat.selected, text: draft }, 'chat_post')
+                  }, tr('chatPost'))
+                ),
+                h('div', { className: 'hh-card-head', style: { marginTop: 16 } },
+                  h('h3', { className: 'hh-card-title' }, `${tr('chatTasks')} · ${chatTasks.length}`)
+                ),
+                chatTasks.length === 0
+                  ? h('div', { className: 'hh-empty' }, tr('chatNoTasks'))
+                  : chatTasks.map((task) => h('div', { className: 'hh-row', key: task.task },
+                      h('div', { className: 'hh-main' },
+                        h('div', { className: 'hh-name' },
+                          h('span', null, task.task),
+                          h('span', { className: 'hh-badge hh-badge-idle' }, task.status),
+                          task.owner ? h('span', { className: 'hh-sid' }, task.owner) : null
+                        ),
+                        task.title ? h('div', { className: 'hh-doc' }, task.title) : null,
+                        task.note ? h('div', { className: 'hh-doc' }, task.note) : null,
+                        h('div', { className: 'hh-muted' }, `${formatTime(task.updatedAt)} · ${task.updatedBy || ''}`)
+                      )
+                    ))
+              )
+        ),
         notice ? h('div', {
           className: `hh-notice ${notice.kind === 'error' ? 'hh-notice-error' : 'hh-notice-ok'}`,
           role: 'status'

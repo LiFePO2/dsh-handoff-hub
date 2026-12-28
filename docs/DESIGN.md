@@ -38,13 +38,14 @@ the service.
 
 | File | Responsibility |
 |---|---|
-| `index.js` | Plugin entry: config normalization wiring, eight tool definitions, fan-out orchestration, reminder merge/status/retry, dispatch and stale-task purge, report text. |
+| `index.js` | Plugin entry: config normalization wiring, sixteen tool definitions (8 handoff + 8 chat-bus), fan-out orchestration, reminder merge/status/retry, dispatch and stale-task purge, report text. |
 | `lib/room.js` | Room resolution (per group), roster read/write/remove, group binding lookup, document validation and metadata, durable target audit, reference resolution, live-session discovery. |
 | `lib/prompts.js` | Bounded board, reminder, invitation, dispatch and receipt text (zh/en), including group-aware room lines. |
 | `lib/config.js` | Defaults and bounds; `groups` / `defaultGroup` normalization and lookup (`roomGroups`, `groupById`, `defaultGroup`); the bundle deliberately exports no `Config` schema, so the entry has zero third-party imports. |
 | `lib/util.js` | Atomic writes, Windows rename retry, path normalization, short ids, error rendering. |
 | `lib/watch.js` | Optional directory watcher: polling, debounce, merge/cool-down scheduling, quota/silence, catch-up, persisted watcher health, automatic retry, one watcher per group. |
 | `lib/panel.js` | Loopback-only Host routes `/handoff-hub/state` and `/handoff-hub/action` backing the browser panel, with group selection. |
+| `lib/chatbus.js` | chat-bus data layer merged from the standalone MCP server: read/append `chat.jsonl`, fold `progress.jsonl`, render `PROGRESS.md`, bounded channel snapshot for the panel. |
 
 ## Room layout
 
@@ -112,6 +113,35 @@ instead of inviting it to register in the caller's room. This prevents the
 incident in which a cross-room target was told “not registered yet” and re-joined
 the caller's room, silently merging two rooms. Broadcasts still cover only the
 caller's room, and all targets keep the same-workspace audit.
+
+## Chat-bus rooms (merged in 1.4.0)
+
+The standalone `chat-bus.mjs` MCP server remains for Codex (and any MCP client),
+but its data layer is now also a built-in module (`lib/chatbus.js`) and eight
+native tools: `chat_post`, `chat_read`, `chat_wait`, `chat_members`,
+`chat_channels`, `progress_update`, `progress_list`, `progress_get`. Both sides
+read and append the same files under `chatBus.directory`: `chat.jsonl`
+(messages), `progress.jsonl` (append-only events folded per channel into tasks,
+last write wins per field), `channels.json` (display registry), `members.json`,
+and a regenerated `PROGRESS.md` snapshot (`tmp + rename`, with a direct-write
+fallback).
+
+Channels are logical rooms inside one data directory: every message and progress
+event carries `channel` (default `general`; tools use `chatBus.defaultChannel`
+when the call omits it). The proxy identity is `chatBus.agent` (default `dsh`),
+matching the MCP server's `CHAT_AGENT`. Channel names are validated against
+`[A-Za-z0-9][A-Za-z0-9_.-]{0,47}`; text is capped at 16,000 characters, task ids
+at 128, progress fields at 2,000, and message previews in the panel at 2,000. The
+panel snapshot lists every declared and observed channel with message/task counts
+and returns only the selected channel's latest 50 messages and folded tasks.
+
+Panel posts (`action: "chat_post"`) are attributed to `from: "user"`, never to
+an agent, and go through the same loopback/private-network check and
+`x-handoff-hub: 1` header as other writes. `chatBus.enabled: false` skips
+registering the eight chat tools and makes the panel show the chat card as
+unavailable. A DSH profile switches from the MCP tools to the native ones by
+configuring `handoff-hub.chatBus` and removing its `mcp-chat-bus` row; Codex's
+`~/.codex/config.toml` entry is untouched.
 
 ## Nudge sequence
 
@@ -232,15 +262,19 @@ in the latest snapshot.
 ## Management panel
 
 The browser half registers a `sidebar.panellist` entry and a `main` page. The page
-reads `GET /handoff-hub/state` (optional `?group=<id>`) and writes through
+reads `GET /handoff-hub/state` (optional
+`?group=<id>` and `?channel=<id>`) and writes through
 `POST /handoff-hub/action` (optional `group` in the body). Both routes are
 loopback/private-network-only; writes require the `x-handoff-hub` header. The Host
 chooses the workspace whose handoff room has registered members (live Session
 cwds first, deployment fallback last). With several groups the state carries the
 group list and the selected group; members, documents, nudges, removals and
 invitations are scoped to the selected group, and an unknown group returns HTTP
-400 `unknown_group`. Actions reuse the same audit and Schedule path as the tools:
-nudge, remove (roster only), invite, auto toggle.
+400 `unknown_group`. The same state carries a bounded `chatBus` snapshot
+(channels with counts, selected channel messages/tasks, members) from
+`chatBus.directory`; `POST` also accepts `chat_post`, which appends a message as
+`user` to the selected channel. Actions reuse the same audit and Schedule path as
+the tools: nudge, remove (roster only), invite, auto toggle, chat post.
 
 ## Stability invariants
 
@@ -264,8 +298,10 @@ real temporary workspace. It covers registration, unload, board, join, duplicate
 names, document ownership, case-insensitive collisions, path traversal, size
 limits, roster tampering, target auditing, failure isolation, references, leave,
 reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
-named groups and room binding, cross-room nudge prompts, the panel routes and
-per-group panel scoping (76 cases). `test/manifest.mjs` checks package metadata,
+named groups and room binding, cross-room nudge prompts, chat-bus room read/write
+and isolation, the progress board and `PROGRESS.md`, declared+observed channel
+merging, the panel routes, per-group panel scoping and the panel `chat_post`
+route (79 cases). `test/manifest.mjs` checks package metadata,
 patch wiring, locale metadata, icon, browser client registration, and the
 no-external-import rule.
 

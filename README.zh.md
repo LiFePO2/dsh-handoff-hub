@@ -56,6 +56,14 @@
   （或缺失）的会话；短时间多批变更合并成一条提醒；带冷却、日上限、连续静默、
   自动重试与状态持久化。
 
+- **chat-bus 群聊与进度板（1.4.0 合并）**：DSH 与 Codex 共用的聊天室和进度板并入本插件。
+  原生工具 `chat_post` / `chat_read` / `chat_wait` / `chat_members` / `chat_channels` /
+  `progress_update` / `progress_list` / `progress_get` 直接读写 `chatBus.directory` 下的
+  `chat.jsonl` / `progress.jsonl` / `channels.json` / `members.json`（与 `chat-bus.mjs` MCP
+  server 是同一份文件）；频道按 `channel` 隔离（例如 `z7`、`z7-battery`、`proj-b`）。
+- **群聊面板**：频道选择器（含每个频道的消息数/任务数）、最近 50 条消息预览、当前频道
+  进度板，以及以 `user` 身份向当前频道发言的输入框。
+
 插件自身不调用任何模型 API。它通过 DSH 内置的 `ctx.schedule` 服务排入一条普通
 用户消息；目标会话用自己的模型处理这条消息。
 
@@ -196,10 +204,14 @@ defaultGroup: default
 - **邀请**未登记活跃会话（发一条 Schedule 邀请，不替对方登记；邀请正文会带上
   选中组的 `group`）；
 - **自动提醒**开关（仅本次运行生效，重载后恢复配置值）。
+- **群聊频道（chat-bus）**：顶部频道选择器列出所有声明和实际出现的频道（`general`、`z7`、
+  `z7-battery`、`z7-nlog`、`proj-b`…）及消息/任务数；显示选中频道最近 50 条消息（单条预览
+  最多 2000 字符）和进度板任务；底部输入框可以 `user` 身份向选中频道发言  （`POST /handoff-hub/action` 的 `chat_post`，同样要求 `x-handoff-hub: 1` 且仅本机/私有网段）。
 
 页面调用两个仅限 loopback 的 Host 路由：`GET /handoff-hub/state`（可选
-`?group=<id>`）与 `POST /handoff-hub/action`（可选 body `group`）。写操作要求
-`x-handoff-hub: 1` 头；插件不暴露 token，面板也不会读取文档正文。
+`?group=<id>` 与 `?channel=<id>`）与 `POST /handoff-hub/action`（可选 body `group`）。
+写操作要求 `x-handoff-hub: 1` 头；插件不暴露 token，面板也不会读取交接文档正文
+（群聊消息是用户选择查看的频道最近内容，属于聊天室数据）。
 
 ## 目录变更提醒（`autoRemind`）
 
@@ -298,6 +310,12 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
       pollSeconds: 10           # 1..120
       mergeSeconds: 60          # 0..600，合并短时间多批变更
       catchUp: true             # 重启后补发停机期间的变更
+    chatBus:                    # chat-bus 群聊/进度板（1.4.0 合并）
+      enabled: true
+      directory: 'work/chat-bus'  # 相对调用方 cwd，或绝对路径（跨工作区共享时写绝对路径）
+      agent: 'dsh'             # 原生 chat_post/progress_update 的 from 身份
+      defaultChannel: 'general' # 省略 channel 时使用的频道
+
     autoNudgeCooldownMinutes: 10   # 0..120，0 关闭冷却
     autoNudgeDailyCap: 24          # 4..96
     autoNudgeSilenceAfter: 2       # 0 关闭静默
@@ -332,6 +350,10 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
 | `autoNudgeRetry.maxAttempts` | `3` | 单任务自动重试上限，1–10。 |
 | `autoNudgeRetry.graceSeconds` | `120` | 超过计划时间多久视为卡住，0–3600。 |
 | `autoNudgeRetry.cooldownSeconds` | `600` | 两次自动重试的最小间隔，30–86400。 |
+| `chatBus.enabled` | `true` | 是否注册原生 chat-bus 工具并在面板显示群聊频道；`false` 时这 8 个工具不注册。 |
+| `chatBus.directory` | `work/chat-bus` | chat-bus 数据目录（`chat.jsonl` 等）。相对路径按调用工作区解析；跨工作区共享时写绝对路径。 |
+| `chatBus.agent` | `dsh` | 原生 `chat_post` / `progress_update` 盖章的 `from` 身份（≤32 字符，`[A-Za-z0-9_.-]`）。 |
+| `chatBus.defaultChannel` | `general` | 工具调用省略 `channel` 时使用的频道。 |
 
 ## 磁盘状态
 
@@ -344,6 +366,17 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
       session-<uuid>.json      # 每会话一个原子登记文件
     watcher-state.json         # 自动提醒健康/快照/重试（开启时）
   # groups 里每个组各自有同样的目录布局
+```
+
+chat-bus 数据（`chatBus.directory`，默认 `<workspace>/work/chat-bus`，与 `chat-bus.mjs` MCP server 共用）：
+
+```text
+chat-bus/
+  chat.jsonl          # 聊天消息（只追加）：{id, ts, from, channel, text, reply_to?}
+  progress.jsonl      # 进度事件（只追加）：{ts, from, action, task, channel, ...}
+  channels.json       # 可选：频道展示名/说明
+  members.json        # 可选：成员名单
+  PROGRESS.md         # 每次 progress_update 自动重写的可读快照
 ```
 
 登记项：
@@ -444,7 +477,8 @@ node test/harness.mjs
 
 离线测试使用 mock Cordis 上下文与真实临时目录，覆盖注册、名单校验、篡改条目、
 重名、路径穿越、目标审计、失败隔离、参考文档、退出、卸载、合并、状态/重试、
-派单、purge、定向自动提醒、多会话室 groups、跨室 nudge 与面板路由；**76 个集成
+派单、purge、定向自动提醒、多会话室 groups、跨室 nudge、chat-bus 读写/频道隔离、
+进度板与 `PROGRESS.md`、声明+实际频道合并、面板路由与面板 chat_post；**79 个集成
 用例** + 静态清单检查。CI 在 Node 22/24 运行这两个文件。
 
 ## 许可

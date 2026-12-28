@@ -79,6 +79,15 @@ you already use.
   stale; short bursts are merged into one reminder, with cooldown, daily cap,
   silence, automatic retry and persisted health state.
 
+- **chat-bus rooms and progress board (merged in 1.4.0)** — the shared DSH ↔ Codex
+  chat rooms and progress board now live inside Handoff Hub. Native tools `chat_post` /
+  `chat_read` / `chat_wait` / `chat_members` / `chat_channels` / `progress_update` /
+  `progress_list` / `progress_get` read and append the same `chat.jsonl`, `progress.jsonl`,
+  `channels.json` and `members.json` files as the standalone `chat-bus.mjs` MCP server,
+  under `chatBus.directory`; channels (`z7`, `z7-battery`, `proj-b`, …) stay isolated.
+- **Chat panel** — channel selector with message/task counts, the selected channel's
+  latest 50 messages and progress tasks, and a composer that posts as `user`.
+
 The plugin never calls a model API. It enqueues an ordinary user-role message
 through DSH's shipped [`ctx.schedule`](https://github.com/deepseek-ai/deepseek-harness)
 service; each target session then handles that message with its own model.
@@ -238,11 +247,18 @@ in the same workspace. Actions:
 - **Invite** an unregistered live session (sends a Schedule invitation, does not
   register on that session's behalf; the invitation names the selected group);
 - **Auto reminder** switch — runtime-only; a reload restores the configured value.
+- **Chat channels (chat-bus)** — a channel selector lists every declared and observed
+  channel (`general`, `z7`, `z7-battery`, `z7-nlog`, `proj-b`, …) with its message/task
+  counts; the card shows the selected channel's latest 50 messages (each preview capped at
+  2000 characters) and progress tasks, and a textarea posts to the selected channel as
+  `user` (`POST /handoff-hub/action` with `action: "chat_post"`, behind the same
+  `x-handoff-hub: 1` + loopback/private-network guard).
 
 The page calls two loopback-only Host routes: `GET /handoff-hub/state` (optional
-`?group=<id>`) and `POST /handoff-hub/action` (optional `group` in the body).
-Writes require an `x-handoff-hub: 1` header; the plugin exposes no token and
-never reads document content for the page.
+`?group=<id>` and `?channel=<id>`) and `POST /handoff-hub/action` (optional `group` in
+the body). Writes require an `x-handoff-hub: 1` header; the plugin exposes no token and
+never reads handoff document content for the page (chat messages are room data shown
+only for the channel the user selects).
 
 ## Directory-change reminders (`autoRemind`)
 
@@ -354,6 +370,12 @@ profile configuration workflow):
       pollSeconds: 10           # 1..120
       mergeSeconds: 60          # 0..600; merge bursts
       catchUp: true             # replay downtime changes after restart
+    chatBus:                    # chat-bus rooms/progress board (merged in 1.4.0)
+      enabled: true
+      directory: 'work/chat-bus'  # relative to caller cwd, or absolute for cross-workspace sharing
+      agent: 'dsh'             # from identity stamped on native chat_post/progress_update
+      defaultChannel: 'general' # channel used when a call omits channel
+
     autoNudgeCooldownMinutes: 10   # 0..120, 0 disables cooldown
     autoNudgeDailyCap: 24          # 4..96
     autoNudgeSilenceAfter: 2       # 0 disables silence
@@ -388,6 +410,10 @@ profile configuration workflow):
 | `autoNudgeRetry.maxAttempts` | `3` | Automatic retries per task, 1–10. |
 | `autoNudgeRetry.graceSeconds` | `120` | How late a task must be before it counts as stuck, 0–3600. |
 | `autoNudgeRetry.cooldownSeconds` | `600` | Minimum gap between automatic retries, 30–86400. |
+| `chatBus.enabled` | `true` | Register the native chat-bus tools and show chat channels in the panel; `false` leaves the 8 tools unregistered. |
+| `chatBus.directory` | `work/chat-bus` | chat-bus data directory (`chat.jsonl` etc.). Relative paths follow the calling workspace; use an absolute path for cross-workspace sharing. |
+| `chatBus.agent` | `dsh` | `from` identity stamped on native `chat_post` / `progress_update` (≤32 chars, `[A-Za-z0-9_.-]`). |
+| `chatBus.defaultChannel` | `general` | Channel a tool call uses when it omits `channel`. |
 
 `cleanupEndedTasks` deletes this plugin's ended tasks before a nudge, but the
 Schedule service injects a no-op `[SCHEDULE CHANGE]` notice into every involved
@@ -404,6 +430,17 @@ live session when a task is deleted. It therefore defaults to off.
       session-<uuid>.json      # one atomic roster entry per session
     watcher-state.json         # auto-reminder health/snapshot/retries (when enabled)
   # every configured group has the same layout in its own directory
+```
+
+chat-bus data (`chatBus.directory`, default `<workspace>/work/chat-bus`, shared with the `chat-bus.mjs` MCP server):
+
+```text
+chat-bus/
+  chat.jsonl          # chat messages (append-only): {id, ts, from, channel, text, reply_to?}
+  progress.jsonl      # progress events (append-only): {ts, from, action, task, channel, ...}
+  channels.json       # optional display registry: {channels:[{id, title?, note?}]}
+  members.json        # optional member list: {members:[...]}
+  PROGRESS.md         # regenerated human-readable snapshot after each progress_update
 ```
 
 Roster entry:
@@ -531,9 +568,10 @@ The offline harness uses a fake Cordis context and a real temporary directory.
 It covers registration, roster validation, tampered entries, duplicate names,
 path traversal, target auditing, failure isolation, references, leave, unload,
 reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
-named rooms (`groups`), cross-room nudges, and the management panel routes:
-**76 integration cases** plus the static manifest checks. CI runs both files on
-Node 22 and 24.
+named rooms (`groups`), cross-room nudges, chat-bus room read/write/isolation,
+the progress board and `PROGRESS.md`, declared+observed channel merge, and the
+management panel routes including `chat_post`: **79 integration cases** plus the
+static manifest checks. CI runs both files on Node 22 and 24.
 
 ## License
 

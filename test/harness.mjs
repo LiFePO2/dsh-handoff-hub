@@ -192,7 +192,12 @@ apply(fake.ctx, {
 test('registers every handoff tool', () => {
   assert.deepEqual(
     [...fake.registered.keys()].sort(),
-    ['handoff_board', 'handoff_dispatch', 'handoff_join', 'handoff_leave', 'handoff_nudge', 'handoff_nudge_retry', 'handoff_nudge_status', 'handoff_purge_stale']
+    [
+      'chat_channels', 'chat_members', 'chat_post', 'chat_read', 'chat_wait',
+      'handoff_board', 'handoff_dispatch', 'handoff_join', 'handoff_leave', 'handoff_nudge',
+      'handoff_nudge_retry', 'handoff_nudge_status', 'handoff_purge_stale',
+      'progress_get', 'progress_list', 'progress_update'
+    ]
   )
   for (const definition of fake.registered.values()) {
     assert.equal(typeof definition.execute, 'function')
@@ -597,7 +602,7 @@ await testAsync('nudge refuses delegated subagent callers', async () => {
 await testAsync('unload disposes every registered tool', async () => {
   const disposable = createFakeCtx()
   apply(disposable.ctx, { directory: 'work/handoff' })
-  assert.equal(disposable.registered.size, 8)
+  assert.equal(disposable.registered.size, 16)
   for (const disposer of disposable.effectDisposers) {
     if (typeof disposer === 'function') disposer()
   }
@@ -1435,6 +1440,141 @@ await testAsync('a cross-room nudge names the target room instead of inviting a 
   notContains(prompt, '尚未登记', 'cross-room prompt must not claim the target is unregistered')
   contains(prompt, join(b2Room, 'b2.md'), 'target document')
   contains(prompt, '组 b2d', 'target group label')
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+// chat-bus rooms (merged from the standalone chat-bus MCP server)
+// ---------------------------------------------------------------------------------------------------------------------
+await testAsync('chat-bus tools read and write rooms and the progress board', async () => {
+  const chat = createFakeCtx({})
+  const busDir = join(workspace, 'work', 'chat-bus-e2e')
+  apply(chat.ctx, {
+    directory: 'work/handoff',
+    promptLanguage: 'zh',
+    chatBus: { enabled: true, directory: 'work/chat-bus-e2e', agent: 'dsh', defaultChannel: 'general' }
+  })
+  const posted = await call(chat.registered, 'chat_post', { text: 'hello z7 room', channel: 'z7' }, execFor('session-chat'))
+  contains(posted.report, 'posted m-', 'chat_post receipt')
+  contains(posted.report, 'in #z7 as dsh', 'chat_post channel/identity')
+
+  const readZ7 = await call(chat.registered, 'chat_read', { channel: 'z7' }, execFor('session-chat'))
+  contains(readZ7.report, 'hello z7 room', 'chat_read returns posted message')
+  contains(readZ7.report, '#z7', 'chat_read labels non-default channel')
+  const readGeneral = await call(chat.registered, 'chat_read', { channel: 'general' }, execFor('session-chat'))
+  contains(readGeneral.report, '(no messages)', 'other channels stay isolated')
+
+  const channels = await call(chat.registered, 'chat_channels', {}, execFor('session-chat'))
+  contains(channels.report, 'z7(msgs=1, tasks=0)', 'chat_channels lists observed z7 room')
+
+  const members = JSON.parse((await call(chat.registered, 'chat_members', { channel: 'z7' }, execFor('session-chat'))).report)
+  assert.equal(members.channel, 'z7')
+  assert.equal(members.self, 'dsh')
+  assert.deepEqual(members.members, ['dsh', 'codex'])
+
+  const updated = await call(chat.registered, 'progress_update', {
+    channel: 'z7',
+    task_id: 'host-a',
+    title: 'Z7MOD A · host MVP',
+    status: 'review',
+    owner: 'codex',
+    note: 'offline delivery passed 57/57'
+  }, execFor('session-chat'))
+  contains(updated.report, '[host-a] review', 'progress_update receipt')
+  contains(updated.report, '#z7', 'progress_update channel')
+
+  const listed = await call(chat.registered, 'progress_list', { channel: 'z7' }, execFor('session-chat'))
+  contains(listed.report, 'progress #z7: 1 task(s) shown', 'progress_list head')
+  contains(listed.report, 'Z7MOD A · host MVP', 'progress_list task title')
+  const otherList = await call(chat.registered, 'progress_list', { channel: 'general' }, execFor('session-chat'))
+  contains(otherList.report, '(no tasks)', 'progress board is per channel')
+
+  const got = JSON.parse((await call(chat.registered, 'progress_get', { channel: 'z7', task_id: 'host-a' }, execFor('session-chat'))).report)
+  assert.equal(got.title, 'Z7MOD A · host MVP')
+  assert.equal(got.status, 'review')
+  assert.equal(got.history.length, 1)
+
+  const md = await readFile(join(busDir, 'PROGRESS.md'), 'utf8')
+  contains(md, '## 频道 z7', 'PROGRESS.md snapshot section')
+  contains(md, 'host-a', 'PROGRESS.md includes the task')
+
+  const badStatus = await call(chat.registered, 'progress_update', { channel: 'z7', task_id: 'x', status: 'nope' }, execFor('session-chat'))
+  contains(badStatus.report, 'status must be one of', 'invalid progress status is reported')
+})
+
+await testAsync('chat-bus snapshot merges declared and observed channels and scopes by channel', async () => {
+  const { readChatBusSnapshot, appendChatMessage, appendProgressUpdate } = await import('../lib/chatbus.js')
+  const dir = join(workspace, 'work', 'chat-bus-snapshot')
+  await mkdir(dir, { recursive: true })
+  await writeFile(join(dir, 'channels.json'), JSON.stringify({
+    channels: [{ id: 'proj-b', title: '项目 B', note: 'second project' }]
+  }))
+  await appendChatMessage(dir, { from: 'dsh', channel: 'general', text: 'general hello' })
+  await appendChatMessage(dir, { from: 'codex', channel: 'z7', text: 'z7 hello' })
+  await appendProgressUpdate(dir, { from: 'dsh', channel: 'z7', task_id: 'host-a', status: 'review', title: 'Host A' })
+  await appendProgressUpdate(dir, { from: 'dsh', channel: 'general', task_id: 'BGL-IF01', status: 'review', title: 'BGL task' })
+
+  const z7 = await readChatBusSnapshot(dir, { channel: 'z7' })
+  assert.equal(z7.available, true)
+  assert.equal(z7.selected, 'z7')
+  assert.equal(z7.messages.length, 1)
+  assert.equal(z7.messages[0].text, 'z7 hello')
+  assert.equal(z7.tasks.length, 1)
+  assert.equal(z7.tasks[0].task, 'host-a')
+  assert.deepEqual(
+    z7.channels.map((entry) => entry.channel).sort(),
+    ['general', 'proj-b', 'z7'],
+    'declared and observed channels are merged'
+  )
+  const declared = z7.channels.find((entry) => entry.channel === 'proj-b')
+  assert.equal(declared.title, '项目 B')
+  const general = await readChatBusSnapshot(dir, {})
+  assert.equal(general.selected, 'general')
+  assert.equal(general.messages[0].text, 'general hello')
+  assert.equal(general.tasks[0].task, 'BGL-IF01')
+  const missing = await readChatBusSnapshot(join(workspace, 'work', 'no-such-chat-bus'), {})
+  assert.equal(missing.available, false)
+})
+
+await testAsync('panel exposes chat-bus rooms and lets the user post to the selected channel', async () => {
+  const agent = { id: 'session-panel-chat', status: 'running', session: { id: 'session-panel-chat', header: { cwd: workspace } } }
+  const panel = createFakeCtx({ agents: [agent] })
+  const config = normalizeConfig({
+    directory: 'work/panel-chat-room',
+    chatBus: { enabled: true, directory: 'work/chat-bus-panel', agent: 'dsh', defaultChannel: 'general' }
+  })
+  apply(panel.ctx, config)
+  const auto = { enabled: false, status() { return { enabled: false } }, setEnabled(value) { this.enabled = value; return { enabled: value } } }
+  const handler = createPanelHandler(panel.ctx, config, auto)
+
+  const post = await invokePanel(handler, {
+    method: 'POST',
+    url: '/handoff-hub/action',
+    body: { action: 'chat_post', channel: 'z7', text: 'panel says hi to Z7' },
+    headers: { 'x-handoff-hub': '1' }
+  })
+  assert.equal(post.status, 200, post.body)
+  const postData = JSON.parse(post.body)
+  assert.equal(postData.ok, true)
+  assert.equal(postData.channel, 'z7')
+
+  const state = await buildPanelState(panel.ctx, config, auto, undefined, 'z7')
+  assert.equal(state.chatBus.available, true)
+  assert.equal(state.chatBus.selected, 'z7')
+  assert.equal(state.chatBus.messages[0].text, 'panel says hi to Z7')
+  assert.equal(state.chatBus.messages[0].from, 'user', 'panel posts are attributed to the user')
+  assert.ok(state.chatBus.channels.some((entry) => entry.channel === 'z7'))
+  assert.ok(state.chatBus.channels.some((entry) => entry.channel === 'general'))
+
+  const general = await buildPanelState(panel.ctx, config, auto)
+  assert.equal(general.chatBus.selected, 'general')
+  assert.equal(general.chatBus.messages.length, 0)
+
+  const refused = await invokePanel(handler, {
+    method: 'POST',
+    url: '/handoff-hub/action',
+    body: { action: 'chat_post', channel: 'z7', text: 'no header' }
+  })
+  assert.equal(refused.status, 403)
 })
 
 // ---------------------------------------------------------------------------------------------------------------------
