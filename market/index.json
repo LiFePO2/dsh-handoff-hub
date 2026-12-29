@@ -26,6 +26,15 @@
       },
       "versions": [
         {
+          "version": "2.1.0",
+          "publishTimestamp": 1798514305,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/LiFePO2/dsh-handoff-hub",
+            "commit": "f15f256c9a6e0c5bb934521bb422051a4f60de2b"
+          }
+        },
+        {
           "version": "2.0.1",
           "publishTimestamp": 1798476019,
           "source": {
