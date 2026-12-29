@@ -74,6 +74,7 @@ await check('runtime files import only Node built-ins and local modules', async 
     'lib/util.js',
     'lib/config.js',
     'lib/chatbus.js',
+    'lib/chatwake.js',
     'lib/prompts.js',
     'lib/watch.js',
     'lib/panel.js'

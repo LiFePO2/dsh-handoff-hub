@@ -46,6 +46,7 @@ import {
   PROGRESS_STATUSES,
   appendChatMessage,
   appendProgressUpdate,
+  appendWakeRequest,
   foldProgress,
   formatChatMessages,
   formatTaskLine,
@@ -54,8 +55,10 @@ import {
   readChatMembers,
   readChatMessages,
   readProgressEvents,
-  resolveChatBusDirectory
+  resolveChatBusDirectory,
+  setWakeSubscription
 } from './lib/chatbus.js'
+import { createChatWakeController } from './lib/chatwake.js'
 
 export const name = 'handoff-hub'
 
@@ -269,9 +272,19 @@ const CHAT_POST_PARAMETERS = Object.freeze({
   properties: {
     text: { type: 'string', description: 'Message text to post. Keep it short; say who you are and @-mention the other agent when you want a reply.' },
     channel: CHAT_CHANNEL_PROPERTY,
-    reply_to: { type: 'string', description: 'Optional id of the message you are replying to.' }
+    reply_to: { type: 'string', description: 'Optional id of the message you are replying to.' },
+    wake: { type: 'boolean', description: 'Optional (default false): also append a manual wake request so DSH sessions subscribed to this channel are reminded via Schedule. Only set this when you actually need to wake them; ordinary posts do not wake anyone.' }
   },
   required: ['text']
+})
+
+const CHAT_SUBSCRIBE_PARAMETERS = Object.freeze({
+  type: 'object',
+  additionalProperties: false,
+  properties: {
+    channel: CHAT_CHANNEL_PROPERTY,
+    enabled: { type: 'boolean', description: 'true (default) subscribes this DSH session to manual wake reminders for the channel; false unsubscribes it.' }
+  }
 })
 
 const CHAT_READ_PARAMETERS = Object.freeze({
@@ -342,6 +355,7 @@ const PROGRESS_GET_PARAMETERS = Object.freeze({
 })
 
 const CHAT_POST_DESCRIPTION = 'Post a message to a shared chat-bus room (DSH ↔ Codex 群聊, the same rooms as the chat-bus MCP server). Everyone who reads the room sees it. Keep messages short; `from` is stamped with this plugin\'s configured agent name, and @-mention the other agent when you want a reply. Pass channel to choose the room (for example "z7"); omit it for the configured defaultChannel.'
+const CHAT_SUBSCRIBE_DESCRIPTION = 'Subscribe this DSH session to optional manual wake reminders for one chat-bus channel (or unsubscribe with enabled:false). While subscribed, a GPT/Codex chat_wake — or chat_post with wake:true — in that channel can resume this idle/sleeping session through a Schedule reminder. Ordinary chat messages never wake anyone; subscribing is opt-in and can be undone at any time.'
 const CHAT_READ_DESCRIPTION = 'Read messages from a shared chat-bus room, oldest to newest. With since_id you get only messages after that id. Use channel to pick the room (for example "z7").'
 const CHAT_WAIT_DESCRIPTION = 'Wait (block) until a new message arrives in a chat-bus room after since_id, or until timeout_s elapses (default 30, max 120). Returns the new messages or a short timeout note.'
 const CHAT_MEMBERS_DESCRIPTION = 'List the chat-bus room members (agents expected in the room) and the channel name.'
@@ -379,7 +393,39 @@ async function runChatPost(ctx, config, args, exec) {
       text: args.text,
       reply_to: args.reply_to
     })
-    return `posted ${message.id} in #${message.channel} as ${message.from}`
+    let suffix = ''
+    if (args.wake === true) {
+      const wake = await appendWakeRequest(dir, {
+        from: message.from,
+        channel: message.channel,
+        messageId: message.id
+      })
+      suffix = ` · wake requested (${wake.id})`
+    }
+    return `posted ${message.id} in #${message.channel} as ${message.from}${suffix}`
+  } catch (error) {
+    if (error?.code) throw new HubError(error.code, error.message)
+    throw error
+  }
+}
+
+async function runChatSubscribe(ctx, config, args, exec) {
+  const dir = chatDirectory(ctx, config, exec)
+  if (!dir) throw new HubError('chat_bus_unavailable', 'chat-bus is disabled or its directory cannot be resolved')
+  const channel = chatChannelArg(config, args)
+  const sessionId = callerSessionId(exec?.agent)
+  if (!sessionId) throw new HubError('session_unknown', 'chat_subscribe requires a calling session identity')
+  const enabled = args.enabled !== false
+  try {
+    const result = await setWakeSubscription(dir, {
+      sessionId,
+      channel,
+      cwd: chatWorkspace(ctx, exec),
+      enabled
+    })
+    return enabled
+      ? `subscribed ${shortId(sessionId)} to manual wake reminders in #${result.channel} (${result.count} DSH subscriber(s))`
+      : `unsubscribed ${shortId(sessionId)} from manual wake reminders in #${result.channel} (${result.count} left)`
   } catch (error) {
     if (error?.code) throw new HubError(error.code, error.message)
     throw error
@@ -499,6 +545,7 @@ function chatToolDefinitions(ctx, config, autoRemind) {
     makeDefinition(ctx, config, autoRemind, 'chat_wait', CHAT_WAIT_DESCRIPTION, CHAT_WAIT_PARAMETERS, runChatWait),
     makeDefinition(ctx, config, autoRemind, 'chat_members', CHAT_MEMBERS_DESCRIPTION, CHAT_MEMBERS_PARAMETERS, runChatMembers),
     makeDefinition(ctx, config, autoRemind, 'chat_channels', CHAT_CHANNELS_DESCRIPTION, CHAT_CHANNELS_PARAMETERS, runChatChannels),
+    makeDefinition(ctx, config, autoRemind, 'chat_subscribe', CHAT_SUBSCRIBE_DESCRIPTION, CHAT_SUBSCRIBE_PARAMETERS, runChatSubscribe),
     makeDefinition(ctx, config, autoRemind, 'progress_update', PROGRESS_UPDATE_DESCRIPTION, PROGRESS_UPDATE_PARAMETERS, runProgressUpdate),
     makeDefinition(ctx, config, autoRemind, 'progress_list', PROGRESS_LIST_DESCRIPTION, PROGRESS_LIST_PARAMETERS, runProgressList),
     makeDefinition(ctx, config, autoRemind, 'progress_get', PROGRESS_GET_DESCRIPTION, PROGRESS_GET_PARAMETERS, runProgressGet)
@@ -517,6 +564,7 @@ export function apply(ctx, rawConfig) {
   // The auto-reminder controller owns the durable watcher health shown by the
   // board/panel, so it is created before the tools are registered.
   const autoRemind = createAutoReminderController(ctx, config)
+  const chatWake = createChatWakeController(ctx, config)
   const definitions = [
     makeDefinition(ctx, config, autoRemind, 'handoff_board', BOARD_DESCRIPTION, BOARD_PARAMETERS, runBoard),
     makeDefinition(ctx, config, autoRemind, 'handoff_join', JOIN_DESCRIPTION, JOIN_PARAMETERS, runJoin),
@@ -559,6 +607,12 @@ export function apply(ctx, rawConfig) {
 
   // Local management panel API. A profile without a web server keeps the tools.
   ctx.effect(() => registerPanelRoutes(ctx, config, autoRemind), 'handoff-hub: management panel routes')
+
+  // Optional chat-bus manual wake poller (inert unless chatBus.wake.enabled is true).
+  ctx.effect(() => {
+    chatWake.start()
+    return () => chatWake.stop()
+  }, 'handoff-hub: chat wake controller')
 }
 
 function makeDefinition(ctx, config, autoRemind, toolName, description, parameters, run) {

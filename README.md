@@ -86,6 +86,12 @@ you already use.
   `channels.json` and `members.json` files as the standalone `chat-bus.mjs` MCP server,
   under `chatBus.directory`; channels (`z7`, `z7-battery`, `proj-b`, …) stay isolated.
 - **Chat panel** — a theme-aware room switcher (handoff groups row + chat channels row with purpose hints and message/task counts, pill buttons with no native select), the selected channel's latest 50 messages and progress tasks, and a composer that posts as `user`.
+- **Optional manual wake (2.1.0)** — GPT/Codex can manually wake a sleeping DSH session:
+  call chat-bus MCP `chat_wake` (or `chat_post(..., wake: true)`) to append a request to
+  `wake.jsonl`. After a DSH session subscribes with `chat_subscribe(channel)`, handoff-hub
+  (`chatBus.wake.enabled: true`) polls the file and uses Schedule to send that session a
+  reminder, resuming/delivering to the sleeping session. Ordinary `chat_post` does not wake
+  anyone by default — waking is an explicit, optional manual action on the GPT side.
 
 The plugin never calls a model API. It enqueues an ordinary user-role message
 through DSH's shipped [`ctx.schedule`](https://github.com/deepseek-ai/deepseek-harness)
@@ -295,6 +301,32 @@ top-level `*.md` mtime/size:
 10. unloading or reloading the plugin clears every polling/debounce/merge timer
     and stops each group's watcher.
 
+## Manual wake (chat-bus, 2.1.0)
+
+GPT/Codex can manually wake an idle/sleeping DSH session when it actually needs it;
+ordinary chat messages never wake anyone:
+
+1. A DSH session subscribes first: `chat_subscribe(channel: "z7")` (`enabled: false`
+   unsubscribes). Subscriptions live in `<chatBus.directory>/wake-subscriptions.json`
+   (sessionId + channel + cwd at subscription time).
+2. GPT/Codex calls chat-bus MCP `chat_wake(channel?, note?, since_id?)`, or
+   `chat_post(..., wake: true)`, which appends a request to
+   `<chatBus.directory>/wake.jsonl`. A normal `chat_post` without `wake` does not wake.
+3. When `chatBus.wake.enabled: true` and `chatBus.directory` is absolute, handoff-hub polls
+   `wake.jsonl` every `pollSeconds`: it audits every subscriber of the channel with
+   `auditTarget` (exists, not delegated, not archived, same workspace as subscribed) and
+   then calls `ctx.schedule.create` for a one-shot Schedule task titled
+   `[handoff-hub] 群聊提醒 · #<channel>`. Schedule resumes/delivers to the sleeping
+   session with a prompt to `chat_read(channel, limit: 20)` and reply or update the
+   progress board; the prompt says it is a model-origin reminder, not a user instruction.
+4. Each wake id is processed once; a per-session `cooldownSeconds` limit applies; no
+   subscriber is recorded as `no_subscriber` and a failed target audit records a failure,
+   both in `wake-state.json` without scheduling. If the DSH Host is not running, requests
+   stay in `wake.jsonl` and are handled on the next run.
+
+Config: `chatBus.wake.enabled` (default `false`), `pollSeconds` (5), `cooldownSeconds` (60),
+`delaySeconds` (1).
+
 ## Delivery semantics
 
 `handoff_nudge` creates a one-shot Schedule task per target with
@@ -373,6 +405,11 @@ profile configuration workflow):
       directory: 'work/chat-bus'  # relative to caller cwd, or absolute for cross-workspace sharing
       agent: 'dsh'             # from identity stamped on native chat_post/progress_update
       defaultChannel: 'general' # channel used when a call omits channel
+      wake:                    # optional manual wake (2.1.0; code default false; needs absolute directory)
+        enabled: false         # poll wake.jsonl and wake subscribed DSH sessions via Schedule
+        pollSeconds: 5         # 1..120
+        cooldownSeconds: 60    # 0..3600; minimum gap between wakes to one session
+        delaySeconds: 1        # 1..60; Schedule delay
 
     autoNudgeCooldownMinutes: 10   # 0..120, 0 disables cooldown
     autoNudgeDailyCap: 24          # 4..96
@@ -412,6 +449,10 @@ profile configuration workflow):
 | `chatBus.directory` | `work/chat-bus` | chat-bus data directory (`chat.jsonl` etc.). Relative paths follow the calling workspace; use an absolute path for cross-workspace sharing. |
 | `chatBus.agent` | `dsh` | `from` identity stamped on native `chat_post` / `progress_update` (≤32 chars, `[A-Za-z0-9_.-]`). |
 | `chatBus.defaultChannel` | `general` | Channel a tool call uses when it omits `channel`. |
+| `chatBus.wake.enabled` | `false` | Poll `wake.jsonl` and wake subscribed DSH sessions through Schedule; requires an absolute `chatBus.directory`. |
+| `chatBus.wake.pollSeconds` | `5` | Wake-request poll interval, 1–120 seconds. |
+| `chatBus.wake.cooldownSeconds` | `60` | Minimum gap between two wakes of the same DSH session, 0–3600 seconds (0 disables). |
+| `chatBus.wake.delaySeconds` | `1` | Schedule delay for the wake reminder, 1–60 seconds. |
 
 `cleanupEndedTasks` deletes this plugin's ended tasks before a nudge, but the
 Schedule service injects a no-op `[SCHEDULE CHANGE]` notice into every involved
@@ -439,6 +480,9 @@ chat-bus/
   channels.json       # optional display registry: {channels:[{id, title?, note?}]}
   members.json        # optional member list: {members:[...]}
   PROGRESS.md         # regenerated human-readable snapshot after each progress_update
+  wake.jsonl          # wake requests (append-only): {id, ts, from, channel, note?, message_id?, since_id?}
+  wake-subscriptions.json # DSH wake subscriptions: {v, subscriptions:[{sessionId, channel, cwd, updatedAt}]}
+  wake-state.json     # handoff-hub wake processing state (processed / deliveries / failures / cooldowns)
 ```
 
 Roster entry:
@@ -569,8 +613,10 @@ reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
 named rooms (`groups`), cross-room nudges, chat-bus room read/write/isolation,
 the progress board and `PROGRESS.md`, declared+observed channel merge, panel
 state and the management panel routes including `chat_post`, invalid chatBus
-configuration fallbacks and the disabled-chatBus shape: **81 integration cases**
-plus the static manifest checks. CI runs both files on Node 22 and 24.
+configuration fallbacks and the disabled-chatBus shape, wake config defaults/clamps,
+`chat_subscribe` + Schedule wake delivery with dedupe/cooldown/no-subscriber, and
+the absolute-directory/fail-closed audit checks: **84 integration cases** plus the
+static manifest checks. CI runs both files on Node 22 and 24.
 
 ## License
 

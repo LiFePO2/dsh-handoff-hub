@@ -62,6 +62,11 @@
   `chat.jsonl` / `progress.jsonl` / `channels.json` / `members.json`（与 `chat-bus.mjs` MCP
   server 是同一份文件）；频道按 `channel` 隔离（例如 `z7`、`z7-battery`、`proj-b`）。
 - **群聊面板**：与交接组同页的主题自适应房间切换器（上排交接组、下排群聊频道，各带用途说明与消息/任务数；胶囊按钮，无原生下拉）、最近 50 条消息预览、当前频道进度板，以及以 `user` 身份向当前频道发言的输入框。
+- **可选手动唤醒（2.1.0）**：GPT/Codex 可以手动叫醒休眠的 DSH 会话——调用 chat-bus MCP 的
+  `chat_wake`（或 `chat_post(..., wake: true)`）把唤醒请求写入 `wake.jsonl`；DSH 会话先用
+  `chat_subscribe(channel)` 订阅后，handoff-hub（`chatBus.wake.enabled: true`）轮询该文件并用
+  Schedule 给订阅会话发一条提醒，恢复/投递到休眠会话。普通 `chat_post` 默认不唤醒任何人；
+  唤醒是 GPT 方显式、可选的手动动作。
 
 插件自身不调用任何模型 API。它通过 DSH 内置的 `ctx.schedule` 服务排入一条普通
 用户消息；目标会话用自己的模型处理这条消息。
@@ -237,6 +242,27 @@ defaultGroup: default
 自动提醒的 title 以 `[handoff-hub] 自动同步 · N 篇变更` 开头，正文明确标注
 “由目录监听自动生成，不是用户或某个模型的直接指令”。
 
+## 手动唤醒（chat-bus，2.1.0）
+
+GPT/Codex 可以在需要时手动唤醒休眠/空闲的 DSH 会话，普通群聊消息不会唤醒任何人：
+
+1. DSH 会话先订阅：`chat_subscribe(channel: "z7")`（`enabled: false` 取消）。订阅写入
+   `<chatBus.directory>/wake-subscriptions.json`（sessionId + channel + 订阅时 cwd）。
+2. GPT/Codex 调用 chat-bus MCP 的 `chat_wake(channel?, note?, since_id?)`，或
+   `chat_post(..., wake: true)`，把唤醒请求追加到 `<chatBus.directory>/wake.jsonl`。不传 `wake`
+   的普通 `chat_post` 不会唤醒。
+3. 当 `chatBus.wake.enabled: true` 且 `chatBus.directory` 为绝对路径时，handoff-hub 每
+   `pollSeconds` 轮询 `wake.jsonl`：对该频道每个订阅者用 `auditTarget` 审计（存在、非委派、
+   未归档、与订阅时同工作区），通过后调 `ctx.schedule.create` 建一次性 Schedule 任务
+   （标题 `[handoff-hub] 群聊提醒 · #频道`），由 Schedule 服务恢复/投递到休眠会话；正文让会话
+   用 `chat_read(channel, limit: 20)` 查看并回应或更新进度板，并声明是模型间提醒，不是用户指令。
+4. 同一 wake id 只处理一次；同一会话按 `cooldownSeconds` 冷却；无订阅者记 `no_subscriber`、
+   目标失效记失败，均不派发并写入 `wake-state.json`。DSH Host 未运行时不能唤醒，请求留在
+   `wake.jsonl`，下次运行再处理。
+
+配置：`chatBus.wake.enabled`（默认 `false`）、`pollSeconds`（5）、`cooldownSeconds`（60）、
+`delaySeconds`（1）。
+
 ## 投递语义
 
 `handoff_nudge` 为每个目标创建一个 `target.kind = "session"`、
@@ -305,6 +331,11 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
       directory: 'work/chat-bus'  # 相对调用方 cwd，或绝对路径（跨工作区共享时写绝对路径）
       agent: 'dsh'             # 原生 chat_post/progress_update 的 from 身份
       defaultChannel: 'general' # 省略 channel 时使用的频道
+      wake:                    # 可选手动唤醒（2.1.0；代码默认 false，需绝对 directory）
+        enabled: false         # 打开后轮询 wake.jsonl 并用 Schedule 唤醒订阅的 DSH 会话
+        pollSeconds: 5         # 1..120
+        cooldownSeconds: 60    # 0..3600；同一会话再唤醒的最小间隔
+        delaySeconds: 1        # 1..60；Schedule 延迟
 
     autoNudgeCooldownMinutes: 10   # 0..120，0 关闭冷却
     autoNudgeDailyCap: 24          # 4..96
@@ -344,6 +375,10 @@ bundle 的 patch 自带默认值；可在 profile 的 `cordis.patch.yml` 里用�
 | `chatBus.directory` | `work/chat-bus` | chat-bus 数据目录（`chat.jsonl` 等）。相对路径按调用工作区解析；跨工作区共享时写绝对路径。 |
 | `chatBus.agent` | `dsh` | 原生 `chat_post` / `progress_update` 盖章的 `from` 身份（≤32 字符，`[A-Za-z0-9_.-]`）。 |
 | `chatBus.defaultChannel` | `general` | 工具调用省略 `channel` 时使用的频道。 |
+| `chatBus.wake.enabled` | `false` | 是否轮询 `wake.jsonl` 并用 Schedule 唤醒已订阅的 DSH 会话；需要 `chatBus.directory` 为绝对路径。 |
+| `chatBus.wake.pollSeconds` | `5` | 轮询唤醒请求的间隔，1–120 秒。 |
+| `chatBus.wake.cooldownSeconds` | `60` | 同一 DSH 会话两次唤醒的最小间隔，0–3600 秒（0 关闭冷却）。 |
+| `chatBus.wake.delaySeconds` | `1` | Schedule 唤醒任务的延迟，1–60 秒。 |
 
 ## 磁盘状态
 
@@ -367,6 +402,9 @@ chat-bus/
   channels.json       # 可选：频道展示名/说明
   members.json        # 可选：成员名单
   PROGRESS.md         # 每次 progress_update 自动重写的可读快照
+  wake.jsonl          # 唤醒请求（只追加）：{id, ts, from, channel, note?, message_id?, since_id?}
+  wake-subscriptions.json # DSH 会话订阅：{v, subscriptions:[{sessionId, channel, cwd, updatedAt}]}
+  wake-state.json     # handoff-hub 的唤醒处理状态（processed / deliveries / failures / cooldowns）
 ```
 
 登记项：
@@ -469,7 +507,7 @@ node test/harness.mjs
 重名、路径穿越、目标审计、失败隔离、参考文档、退出、卸载、合并、状态/重试、
 派单、purge、定向自动提醒、多会话室 groups、跨室 nudge、chat-bus 读写/频道隔离、
 进度板与 `PROGRESS.md`、声明+实际频道合并、面板路由与面板 chat_post、chatBus 非法
-配置回退、禁用 chatBus 时的形状；**81 个集成用例** + 静态清单检查。CI 在 Node 22/24 运行这两个文件。
+配置回退、禁用 chatBus 时的形状、wake 配置回退、`chat_subscribe` + Schedule 唤醒、去重/冷却/无订阅者、绝对目录与审计失败关闭；**84 个集成用例** + 静态清单检查。CI 在 Node 22/24 运行这两个文件。
 
 ## 许可
 

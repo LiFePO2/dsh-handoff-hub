@@ -46,6 +46,7 @@ the service.
 | `lib/watch.js` | Optional directory watcher: polling, debounce, merge/cool-down scheduling, quota/silence, catch-up, persisted watcher health, automatic retry, one watcher per group. |
 | `lib/panel.js` | Loopback-only Host routes `/handoff-hub/state` and `/handoff-hub/action` backing the browser panel, with group selection. |
 | `lib/chatbus.js` | chat-bus data layer merged from the standalone MCP server: read/append `chat.jsonl`, fold `progress.jsonl`, render `PROGRESS.md`, bounded channel snapshot for the panel. |
+| `lib/chatwake.js` | Optional manual wake controller: poll `wake.jsonl`, match `wake-subscriptions.json` by channel, audit targets, create one-shot Schedule reminders, dedupe/cooldown and persist `wake-state.json`. |
 
 ## Room layout
 
@@ -142,6 +143,24 @@ registering the eight chat tools and makes the panel show the chat card as
 unavailable. A DSH profile switches from the MCP tools to the native ones by
 configuring `handoff-hub.chatBus` and removing its `mcp-chat-bus` row; Codex's
 `~/.codex/config.toml` entry is untouched.
+
+### Optional manual wake (2.1.0)
+
+`chat_subscribe` (native tool) records the calling DSH session (`sessionId`, channel,
+cwd) in `wake-subscriptions.json`. GPT/Codex appends a request to `wake.jsonl` through
+the chat-bus MCP `chat_wake` tool or `chat_post` with `wake: true` (both optional;
+default posts never wake). When `chatBus.wake.enabled: true` and
+`chatBus.directory` is absolute, `lib/chatwake.js` polls the file every
+`pollSeconds`. For each request it selects subscribers of that channel, audits each
+target with `auditTarget` (exists, not delegated, not archived, same workspace cwd as
+when subscribed), enforces a per-session cooldown, and calls `ctx.schedule.create` for a
+one-shot session-targeted reminder titled `[handoff-hub] 群聊提醒 · #<channel>`. The
+Schedule service resumes/delivers to the idle session; the prompt instructs
+`chat_read(channel, limit: 20)` and a reply/progress update and labels itself as a
+model-origin wake request, not a user instruction. Wake ids are deduped in
+`wake-state.json`; missing subscribers (`no_subscriber`), cooldowns and failed audits
+are recorded as failures without scheduling. Without a running DSH Host nothing wakes;
+requests remain in `wake.jsonl` for the next run.
 
 ## Nudge sequence
 
@@ -307,7 +326,9 @@ reminder merge, status/retry, dispatch, stale purge, targeted auto reminders,
 named groups and room binding, cross-room nudge prompts, chat-bus room read/write
 and isolation, the progress board and `PROGRESS.md`, declared+observed channel
 merging, the panel routes, per-group panel scoping, the panel `chat_post` route,
-invalid chatBus configuration fallbacks and the disabled-chatBus shape (81 cases). `test/manifest.mjs` checks package metadata,
+invalid chatBus configuration fallbacks, the disabled-chatBus shape, wake config
+fallbacks, `chat_subscribe` + Schedule wake delivery with dedupe/cooldown/no-subscriber,
+and wake fail-closed checks (84 cases). `test/manifest.mjs` checks package metadata,
 patch wiring, locale metadata, icon, browser client registration, and the
 no-external-import rule.
 

@@ -15,6 +15,7 @@ import { normalizeConfig } from '../lib/config.js'
 import { diffRoomDocs, resolveWatchRoom, scanRoomDocs, startAutoReminder, createAutoReminderController, autoInitialDelaySeconds, autoQuotaFor, pendingHandoffTasks, scheduleMergedReminder } from '../lib/watch.js'
 import { buildPanelState, createPanelHandler } from '../lib/panel.js'
 import { boardReport } from '../lib/prompts.js'
+import { createChatWakeController } from '../lib/chatwake.js'
 
 const workspace = await mkdtemp(join(tmpdir(), 'handoff-hub-'))
 const room = join(workspace, 'work', 'handoff')
@@ -193,7 +194,7 @@ test('registers every handoff tool', () => {
   assert.deepEqual(
     [...fake.registered.keys()].sort(),
     [
-      'chat_channels', 'chat_members', 'chat_post', 'chat_read', 'chat_wait',
+      'chat_channels', 'chat_members', 'chat_post', 'chat_read', 'chat_subscribe', 'chat_wait',
       'handoff_board', 'handoff_dispatch', 'handoff_join', 'handoff_leave', 'handoff_nudge',
       'handoff_nudge_retry', 'handoff_nudge_status', 'handoff_purge_stale',
       'progress_get', 'progress_list', 'progress_update'
@@ -602,7 +603,7 @@ await testAsync('nudge refuses delegated subagent callers', async () => {
 await testAsync('unload disposes every registered tool', async () => {
   const disposable = createFakeCtx()
   apply(disposable.ctx, { directory: 'work/handoff' })
-  assert.equal(disposable.registered.size, 16)
+  assert.equal(disposable.registered.size, 17)
   for (const disposer of disposable.effectDisposers) {
     if (typeof disposer === 'function') disposer()
   }
@@ -1597,6 +1598,132 @@ await testAsync('disabling chatBus skips chat tools and hides the panel chat sna
   assert.equal(state.ok, true)
   assert.equal(state.chatBus.available, false)
   assert.equal(state.chatBus.error, 'chat_bus_unavailable')
+})
+
+// ---------------------------------------------------------------------------------------------------------------------
+// chat-bus optional manual wake (GPT/Codex chat_wake -> DSH Schedule reminder)
+// ---------------------------------------------------------------------------------------------------------------------
+test('chatBus wake config defaults off and clamps values', () => {
+  const defaults = normalizeConfig({})
+  assert.equal(defaults.chatBus.wake.enabled, false)
+  assert.equal(defaults.chatBus.wake.pollSeconds, 5)
+  const tuned = normalizeConfig({ chatBus: { wake: { enabled: true, pollSeconds: 0, cooldownSeconds: 99999, delaySeconds: 0 } } })
+  assert.equal(tuned.chatBus.wake.enabled, true)
+  assert.equal(tuned.chatBus.wake.pollSeconds, 5, 'invalid pollSeconds keeps default')
+  assert.equal(tuned.chatBus.wake.cooldownSeconds, 60, 'invalid cooldownSeconds keeps default')
+  assert.equal(tuned.chatBus.wake.delaySeconds, 1, 'invalid delaySeconds keeps default')
+})
+
+await testAsync('chat_subscribe + wake request wakes the subscribed DSH session via Schedule', async () => {
+  const fakeWake = createFakeCtx({ agents: [
+    { id: 'session-z7c', status: 'idle', session: { id: 'session-z7c', header: { cwd: workspace } } }
+  ] })
+  const busDir = join(workspace, 'work', 'chat-bus-wake')
+  const cfg = normalizeConfig({
+    directory: 'work/handoff',
+    promptLanguage: 'zh',
+    chatBus: {
+      enabled: true,
+      directory: busDir,
+      agent: 'dsh',
+      defaultChannel: 'general',
+      wake: { enabled: true, pollSeconds: 1, cooldownSeconds: 60, delaySeconds: 2 }
+    }
+  })
+  apply(fakeWake.ctx, normalizeConfig({
+    ...cfg,
+    chatBus: { ...cfg.chatBus, wake: { ...cfg.chatBus.wake, enabled: false } }
+  }))
+  const subscribed = await call(fakeWake.registered, 'chat_subscribe', { channel: 'z7' }, execFor('session-z7c'))
+  contains(subscribed.report, 'subscribed', 'chat_subscribe receipt')
+  contains(subscribed.report, '1 DSH subscriber', 'chat_subscribe count')
+  const subFile = JSON.parse(await readFile(join(busDir, 'wake-subscriptions.json'), 'utf8'))
+  assert.equal(subFile.subscriptions.length, 1)
+  assert.equal(subFile.subscriptions[0].sessionId, 'session-z7c')
+  assert.equal(subFile.subscriptions[0].channel, 'z7')
+
+  // Native chat_post with wake:true appends a wake request tied to the message.
+  const posted = await call(fakeWake.registered, 'chat_post', { channel: 'z7', text: 'hello sleeping DSH', wake: true }, execFor('session-z7c'))
+  contains(posted.report, 'wake requested', 'chat_post wake suffix')
+  const wakeRecords = (await readFile(join(busDir, 'wake.jsonl'), 'utf8')).trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(wakeRecords.length, 1)
+  assert.equal(wakeRecords[0].channel, 'z7')
+  assert.equal(wakeRecords[0].from, 'dsh')
+  assert.ok(wakeRecords[0].message_id.startsWith('m-'), 'wake links to posted message')
+
+  const wake = createChatWakeController(fakeWake.ctx, cfg)
+  const first = await wake.pollNow()
+  assert.equal(first.deliveries, 1)
+  assert.equal(fakeWake.created.length, 1, 'one Schedule reminder created')
+  const request = fakeWake.created[0].request
+  assert.equal(request.target.kind, 'session')
+  assert.equal(request.target.sessionId, 'session-z7c')
+  assert.equal(request.timing.kind, 'after')
+  assert.equal(request.timing.after_seconds, 2)
+  assert.ok(request.title.startsWith('[handoff-hub] 群聊提醒 · #z7'))
+  contains(request.prompt, 'chat_read(channel: "z7", limit: 20)', 'wake prompt asks to read the room')
+  contains(request.prompt, '会话唤醒请求', 'wake prompt marks itself as model-origin')
+  contains(request.prompt, wakeRecords[0].message_id, 'wake prompt includes triggering message id')
+
+  const again = await wake.pollNow()
+  assert.equal(again.deliveries, 1, 'same wake id is processed once')
+  assert.equal(fakeWake.created.length, 1)
+
+  // A new GPT/Codex wake request from chat-bus within cooldown is suppressed...
+  const { appendWakeRequest } = await import('../lib/chatbus.js')
+  const external = await appendWakeRequest(busDir, { from: 'codex', channel: 'z7', note: 'first quick wake' })
+  const cooled = await wake.pollNow()
+  assert.equal(cooled.deliveries, 1, 'cooldown suppresses a quick second wake')
+  assert.equal(fakeWake.created.length, 1)
+
+  // ...and with cooldown disabled a fresh controller delivers a new request.
+  const external2 = await appendWakeRequest(busDir, { from: 'codex', channel: 'z7', note: '请查看 z7 并回应' })
+  const unlockedCfg = normalizeConfig({ ...cfg, chatBus: { ...cfg.chatBus, wake: { ...cfg.chatBus.wake, cooldownSeconds: 0 } } })
+  const wake2 = createChatWakeController(fakeWake.ctx, unlockedCfg)
+  const second = await wake2.pollNow()
+  assert.equal(second.deliveries, 1, 'external codex wake delivered')
+  assert.equal(fakeWake.created.length, 2)
+  const prompt2 = fakeWake.created[1].request.prompt
+  contains(prompt2, 'codex', 'prompt names the requesting agent')
+  contains(prompt2, '请查看 z7 并回应', 'prompt carries manual note')
+  contains(prompt2, 'chat_read(channel: "z7"', 'prompt still asks to read the room')
+
+  // Unsubscribe stops future wakes.
+  const unsub = await call(fakeWake.registered, 'chat_subscribe', { channel: 'z7', enabled: false }, execFor('session-z7c'))
+  contains(unsub.report, 'unsubscribed', 'unsubscribe receipt')
+  const afterUnsub = JSON.parse(await readFile(join(busDir, 'wake-subscriptions.json'), 'utf8'))
+  assert.equal(afterUnsub.subscriptions.length, 0)
+  await appendWakeRequest(busDir, { from: 'codex', channel: 'z7', note: 'nobody listening' })
+  const third = await wake2.pollNow()
+  assert.equal(third.deliveries, 1, 'no schedule when nobody subscribed')
+  assert.equal(fakeWake.created.length, 2)
+  const state = JSON.parse(await readFile(join(busDir, 'wake-state.json'), 'utf8'))
+  assert.ok(state.processed.includes(external.id), 'external wake id recorded')
+  assert.ok(state.processed.includes(external2.id), 'second external wake id recorded')
+  assert.ok(state.failures.some((entry) => entry.code === 'cooldown'), 'cooldown recorded')
+  assert.ok(state.failures.some((entry) => entry.code === 'no_subscriber'), 'no_subscriber recorded')
+})
+
+await testAsync('chatWake requires an absolute chat-bus directory and audits subscribers fail-closed', async () => {
+  const relative = createChatWakeController(createFakeCtx({}).ctx, normalizeConfig({
+    chatBus: { enabled: true, directory: 'work/chat-bus', wake: { enabled: true } }
+  }))
+  const relativeStatus = await relative.pollNow()
+  assert.equal(relativeStatus.lastError, 'wake_requires_absolute_directory')
+  assert.equal(relativeStatus.enabled, true)
+
+  const dir = join(workspace, 'work', 'chat-bus-wake-fail')
+  const fake = createFakeCtx({})
+  const { setWakeSubscription, appendWakeRequest } = await import('../lib/chatbus.js')
+  await setWakeSubscription(dir, { sessionId: 'session-missing', channel: 'z7', cwd: workspace, enabled: true })
+  await appendWakeRequest(dir, { from: 'codex', channel: 'z7', note: 'wake a missing session' })
+  const cfg = normalizeConfig({ chatBus: { enabled: true, directory: dir, wake: { enabled: true, cooldownSeconds: 0 } } })
+  const controller = createChatWakeController(fake.ctx, cfg)
+  const status = await controller.pollNow()
+  assert.equal(status.deliveries, 0)
+  assert.equal(fake.created.length, 0, 'missing session is not scheduled')
+  const state = JSON.parse(await readFile(join(dir, 'wake-state.json'), 'utf8'))
+  assert.ok(state.failures.some((entry) => entry.sessionId === 'session-missing' && entry.code === 'session_not_found'))
 })
 
 // ---------------------------------------------------------------------------------------------------------------------

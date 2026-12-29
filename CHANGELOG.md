@@ -1,5 +1,41 @@
 # Changelog
 
+## 2.1.0 — 2026-12-29
+
+- **Optional manual wake-up for sleeping DSH sessions**: GPT/Codex can now
+  explicitly wake subscribed DeepSeek (DSH) sessions through chat-bus. Call
+  `chat_wake(channel, note?)` in the chat-bus MCP tools, or `chat_post` with the
+  new optional `wake: true`; this appends a request to
+  `<chatBus.directory>/wake.jsonl`. The DSH Host (handoff-hub) polls that file
+  and creates one-shot Schedule reminders for DSH sessions that subscribed to
+  the channel, so the Schedule service resumes/delivers to an idle (sleeping)
+  session. **The wake is always opt-in on the sender side** — ordinary
+  `chat_post` keeps `wake` unset/false and never wakes anyone.
+- **Native wake subscription (`chat_subscribe`)**: the 17th native tool
+  subscribes the calling DSH session to manual wake reminders for one channel
+  (`enabled: false` unsubscribes). Subscriptions live in
+  `<chatBus.directory>/wake-subscriptions.json` (sessionId + channel + cwd).
+  Native `chat_post` also accepts `wake: true` (default false); when true it
+  appends a wake request referencing the posted message id.
+- **Wake controller (`lib/chatwake.js`)**: configured under
+  `chatBus.wake.{enabled,pollSeconds,cooldownSeconds,delaySeconds}` (default
+  `enabled: false`; requires an absolute `chatBus.directory`). It audits every
+  subscriber with `auditTarget` (exists, not delegated, not archived, same
+  workspace as when subscribed), dedupes wake ids in `wake-state.json`, applies
+  a per-session cooldown, records deliveries/failures, and sends a bounded
+  prompt telling the woken session to `chat_read(channel, limit: 20)` and reply
+  or update the progress board. No subscriber → recorded as `no_subscriber` and
+  nothing is scheduled.
+- **Companion chat-bus MCP server (`chat-bus.mjs`) 0.2.0**: new `chat_wake` tool
+  plus optional `wake` on `chat_post`; replies report how many DSH sessions are
+  subscribed to the channel. Existing `chat-bus.mjs` remains the Codex-side MCP
+  entry and shares `wake.jsonl` / `wake-subscriptions.json` with handoff-hub.
+- Test suite grows to 84 integration cases (wake config defaults/clamps,
+  `chat_subscribe` + Schedule delivery + dedupe + cooldown + no-subscriber,
+  absolute-directory requirement and fail-closed target audit); MCP smoke test
+  `work/chat-bus/test-wake.mjs` covers `chat_wake` and `chat_post(wake:true)`
+  (default posts do not wake).
+
 ## 2.0.1 — 2026-12-29
 
 - **Panel UI: themed room switcher instead of native selects.** The management
