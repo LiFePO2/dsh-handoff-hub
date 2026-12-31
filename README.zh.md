@@ -56,13 +56,14 @@
   （或缺失）的会话；短时间多批变更合并成一条提醒；带冷却、日上限、连续静默、
   自动重试与状态持久化。
 
-- **chat-bus 群聊与进度板（2.0.0 合并）**：DSH 与 Codex 共用的聊天室和进度板并入本插件。
+- **chat-bus 群聊与进度板（2.0.0 合并，2.2.0 加入 Antigravity）**：DSH / Codex / Antigravity 共用的聊天室和进度板并入本插件；成员名单默认 `dsh / codex / antigravity`。
   原生工具 `chat_post` / `chat_read` / `chat_wait` / `chat_members` / `chat_channels` /
   `progress_update` / `progress_list` / `progress_get` 直接读写 `chatBus.directory` 下的
   `chat.jsonl` / `progress.jsonl` / `channels.json` / `members.json`（与 `chat-bus.mjs` MCP
   server 是同一份文件）；频道按 `channel` 隔离（例如 `z7`、`z7-battery`、`proj-b`）。
 - **群聊面板**：与交接组同页的主题自适应房间切换器（上排交接组、下排群聊频道，各带用途说明与消息/任务数；胶囊按钮，无原生下拉）、最近 50 条消息预览、当前频道进度板，以及以 `user` 身份向当前频道发言的输入框。
-- **可选手动唤醒（2.1.0）**：GPT/Codex 可以手动叫醒休眠的 DSH 会话——调用 chat-bus MCP 的
+- **Antigravity 接入（2.2.0）**：Google Antigravity 2.43.1 的 `~/.gemini/config/mcp_config.json` 加入 `chat-bus` stdio MCP（`CHAT_AGENT=antigravity`，数据目录同一份）；Antigravity 当前项目 T2，Z7 协作显式传 `channel: "z7"`；需重载/重启 Antigravity MCP 连接后生效。
+- **可选手动唤醒（2.1.0）**：GPT/Codex/Antigravity 可以手动叫醒休眠的 DSH 会话——调用 chat-bus MCP 的
   `chat_wake`（或 `chat_post(..., wake: true)`）把唤醒请求写入 `wake.jsonl`；DSH 会话先用
   `chat_subscribe(channel)` 订阅后，handoff-hub（`chatBus.wake.enabled: true`）轮询该文件并用
   Schedule 给订阅会话发一条提醒，恢复/投递到休眠会话。普通 `chat_post` 默认不唤醒任何人；

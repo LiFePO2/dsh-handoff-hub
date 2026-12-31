@@ -1470,7 +1470,7 @@ await testAsync('chat-bus tools read and write rooms and the progress board', as
   const members = JSON.parse((await call(chat.registered, 'chat_members', { channel: 'z7' }, execFor('session-chat'))).report)
   assert.equal(members.channel, 'z7')
   assert.equal(members.self, 'dsh')
-  assert.deepEqual(members.members, ['dsh', 'codex'])
+  assert.deepEqual(members.members, ['dsh', 'codex', 'antigravity'])
 
   const updated = await call(chat.registered, 'progress_update', {
     channel: 'z7',

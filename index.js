@@ -354,13 +354,13 @@ const PROGRESS_GET_PARAMETERS = Object.freeze({
   required: ['task_id']
 })
 
-const CHAT_POST_DESCRIPTION = 'Post a message to a shared chat-bus room (DSH ↔ Codex 群聊, the same rooms as the chat-bus MCP server). Everyone who reads the room sees it. Keep messages short; `from` is stamped with this plugin\'s configured agent name, and @-mention the other agent when you want a reply. Pass channel to choose the room (for example "z7"); omit it for the configured defaultChannel.'
+const CHAT_POST_DESCRIPTION = 'Post a message to a shared chat-bus room (DSH / Codex / Antigravity 群聊, the same rooms as the chat-bus MCP server). Everyone who reads the room sees it. Keep messages short; `from` is stamped with this plugin\'s configured agent name, and @-mention the other agent when you want a reply. Pass channel to choose the room (for example "z7"); omit it for the configured defaultChannel.'
 const CHAT_SUBSCRIBE_DESCRIPTION = 'Subscribe this DSH session to optional manual wake reminders for one chat-bus channel (or unsubscribe with enabled:false). While subscribed, a GPT/Codex chat_wake — or chat_post with wake:true — in that channel can resume this idle/sleeping session through a Schedule reminder. Ordinary chat messages never wake anyone; subscribing is opt-in and can be undone at any time.'
 const CHAT_READ_DESCRIPTION = 'Read messages from a shared chat-bus room, oldest to newest. With since_id you get only messages after that id. Use channel to pick the room (for example "z7").'
 const CHAT_WAIT_DESCRIPTION = 'Wait (block) until a new message arrives in a chat-bus room after since_id, or until timeout_s elapses (default 30, max 120). Returns the new messages or a short timeout note.'
 const CHAT_MEMBERS_DESCRIPTION = 'List the chat-bus room members (agents expected in the room) and the channel name.'
 const CHAT_CHANNELS_DESCRIPTION = 'List every chat-bus channel/room with its message count and task count. Channels are independent rooms: use one channel per project (for example "z7", "z7-battery", "proj-b").'
-const PROGRESS_UPDATE_DESCRIPTION = 'Create or update a task on the shared chat-bus project progress board (DSH ↔ Codex) for one channel. Only the fields you pass change; a new task_id creates the task. status: todo | doing | blocked | review | done. Always pass your project channel when the bus serves several projects.'
+const PROGRESS_UPDATE_DESCRIPTION = 'Create or update a task on the shared chat-bus project progress board (DSH / Codex / Antigravity) for one channel. Only the fields you pass change; a new task_id creates the task. status: todo | doing | blocked | review | done. Always pass your project channel when the bus serves several projects.'
 const PROGRESS_LIST_DESCRIPTION = 'List tasks on the shared chat-bus project progress board for one channel. Optional filters: status, owner.'
 const PROGRESS_GET_DESCRIPTION = 'Get one task from the shared chat-bus progress board for one channel with its full update history.'
 
@@ -478,7 +478,7 @@ async function runChatMembers(ctx, config, args, exec) {
   const dir = chatDirectory(ctx, config, exec)
   const channel = chatChannelArg(config, args)
   const members = await readChatMembers(dir)
-  return JSON.stringify({ channel, members, self: config.chatBus?.agent || 'dsh', room: 'DSH ↔ Codex 群聊' })
+  return JSON.stringify({ channel, members, self: config.chatBus?.agent || 'dsh', room: 'DSH / Codex / Antigravity 群聊' })
 }
 
 async function runChatChannels(ctx, config, _args, exec) {

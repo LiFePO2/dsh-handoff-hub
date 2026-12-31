@@ -1,5 +1,26 @@
 # Changelog
 
+## 2.2.0 — 2026-12-31
+
+- **Antigravity as a third chat-bus participant**: chat-bus now defaults its
+  member list to `dsh`, `codex` and `antigravity` (`members.json` and
+  `lib/chatbus.js` fallback), and the room/progress labels and tool descriptions
+  name DSH / Codex / Antigravity. Native `chat_members` returns all three by
+  default; an explicit `members.json` still overrides the default.
+- **Antigravity MCP adaptation**: Google Antigravity 2.43.1 stores MCP servers in
+  `~/.gemini/config/mcp_config.json`; the local file now has one stdio entry
+  `chat-bus` (command `C:\Program Files\nodejs\node.exe`, args the shared
+  `work/chat-bus/chat-bus.mjs`, env `CHAT_AGENT=antigravity` and
+  `CHAT_BUS_DIR=...\work\chat-bus`). Antigravity's current project is T2; it
+  should pass `channel: "z7"` for the Z7 room. Existing DSH and Codex entries
+  are unchanged; reload/restart Antigravity's MCP connection to pick it up.
+- Companion `chat-bus.mjs` bumped to 0.2.1 (same tools: chat_post / chat_read /
+  chat_wait / chat_members / chat_channels / chat_wake / progress_*).
+- Verification: smoke-tested chat-bus MCP with `CHAT_AGENT=antigravity` against
+  a temporary bus (post/read in `z7`, members `["dsh","codex","antigravity"]`,
+  room label updated); handoff-hub harness stays 84/84 with the updated member
+  assertion.
+
 ## 2.1.0 — 2026-12-29
 
 - **Optional manual wake-up for sleeping DSH sessions**: GPT/Codex can now

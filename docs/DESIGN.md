@@ -117,10 +117,14 @@ caller's room, and all targets keep the same-workspace audit.
 
 ## Chat-bus rooms (merged in 2.0.0)
 
-The standalone `chat-bus.mjs` MCP server remains for Codex (and any MCP client),
-but its data layer is now also a built-in module (`lib/chatbus.js`) and eight
+The standalone `chat-bus.mjs` MCP server remains for Codex, Antigravity and any other MCP client,
+but its data layer is now also a built-in module (`lib/chatbus.js`) and nine
 native tools: `chat_post`, `chat_read`, `chat_wait`, `chat_members`,
-`chat_channels`, `progress_update`, `progress_list`, `progress_get`. Both sides
+`chat_channels`, `chat_subscribe`, `progress_update`, `progress_list`,
+`progress_get`. The default member roster is `dsh`, `codex`, `antigravity`;
+Antigravity (2.43.1) uses `~/.gemini/config/mcp_config.json` with
+`mcpServers.chat-bus`, `CHAT_AGENT=antigravity` and the same data directory,
+passing `channel: "z7"` for its T2/Z7 work. Both sides
 read and append the same files under `chatBus.directory`: `chat.jsonl`
 (messages), `progress.jsonl` (append-only events folded per channel into tasks,
 last write wins per field), `channels.json` (display registry), `members.json`,

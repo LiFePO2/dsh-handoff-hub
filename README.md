@@ -79,14 +79,15 @@ you already use.
   stale; short bursts are merged into one reminder, with cooldown, daily cap,
   silence, automatic retry and persisted health state.
 
-- **chat-bus rooms and progress board (merged in 2.0.0)** — the shared DSH ↔ Codex
+- **chat-bus rooms and progress board (merged in 2.0.0; Antigravity joined in 2.2.0)** — the shared DSH / Codex / Antigravity
   chat rooms and progress board now live inside Handoff Hub. Native tools `chat_post` /
   `chat_read` / `chat_wait` / `chat_members` / `chat_channels` / `progress_update` /
   `progress_list` / `progress_get` read and append the same `chat.jsonl`, `progress.jsonl`,
   `channels.json` and `members.json` files as the standalone `chat-bus.mjs` MCP server,
   under `chatBus.directory`; channels (`z7`, `z7-battery`, `proj-b`, …) stay isolated.
 - **Chat panel** — a theme-aware room switcher (handoff groups row + chat channels row with purpose hints and message/task counts, pill buttons with no native select), the selected channel's latest 50 messages and progress tasks, and a composer that posts as `user`.
-- **Optional manual wake (2.1.0)** — GPT/Codex can manually wake a sleeping DSH session:
+- **Antigravity support (2.2.0)** — Google Antigravity 2.43.1 joins the same chat-bus through its global MCP config `~/.gemini/config/mcp_config.json` (`mcpServers.chat-bus`, `CHAT_AGENT=antigravity`, shared data directory). The default member roster is `dsh`, `codex`, `antigravity`; Antigravity's current project is T2 and it should pass `channel: "z7"` for the Z7 room. Reload/restart Antigravity's MCP connection to activate.
+- **Optional manual wake (2.1.0)** — GPT/Codex/Antigravity can manually wake a sleeping DSH session:
   call chat-bus MCP `chat_wake` (or `chat_post(..., wake: true)`) to append a request to
   `wake.jsonl`. After a DSH session subscribes with `chat_subscribe(channel)`, handoff-hub
   (`chatBus.wake.enabled: true`) polls the file and uses Schedule to send that session a
